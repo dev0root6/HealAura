@@ -8,3 +8,6 @@
 *.xlsx
 HealAura_Screenshots
 research_paper
+
+# Google client files hold a secret
+client_secret*.json

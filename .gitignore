@@ -7,3 +7,6 @@ dist/
 *.zip
 .vercel
 .env.local
+
+# Google client files hold a secret
+client_secret*.json
