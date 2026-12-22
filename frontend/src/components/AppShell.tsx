@@ -283,6 +283,7 @@ export default function AppShell({ user, onLogout, onUserChange, googleResult }:
             role="tab"
             aria-selected={tab === t.id}
             aria-label={t.label}
+            title={t.label}
             className={`tab${tab === t.id ? ' active' : ''}`}
             onClick={() => setTab(t.id)}
           >

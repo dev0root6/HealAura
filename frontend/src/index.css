@@ -128,19 +128,20 @@ h2 {
   padding: 6px;
   margin-bottom: 22px;
   overflow-x: auto;
+  scrollbar-width: none;
 }
 .tab {
   flex: 1 1 auto;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   white-space: nowrap;
   font: inherit;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--muted);
-  padding: 9px 10px;
+  padding: 9px 6px;
   border: 0;
   border-radius: 14px;
   background: transparent;
@@ -157,6 +158,12 @@ h2 {
 }
 .tab-icon {
   flex: none;
+}
+/* Not enough room for seven names: only the open tab keeps its name. */
+@media (max-width: 880px) {
+  .tab:not(.active) .tab-label {
+    display: none;
+  }
 }
 @media (max-width: 560px) {
   .tab-label {
