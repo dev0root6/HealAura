@@ -72,6 +72,17 @@ irundhichu, so inum develop pananum", "type": "task", "sentiment": "mixed",
 
 FULL_SYSTEM_PROMPT = SYSTEM_PROMPT + FEW_SHOT_EXAMPLES
 
+
+def _system_prompt() -> str:
+    """The prompt plus today's date, so "next Monday" or "on the 28th" can become a real date."""
+    today = date.today()
+    days = ", ".join(f"{today + timedelta(days=i):%A %Y-%m-%d}" for i in range(1, 8))
+    return (
+        f"{FULL_SYSTEM_PROMPT}\n\nToday is {today:%A %Y-%m-%d}. Next days: {days}.\n"
+        "Give every date as YYYY-MM-DD and every time as 24-hour HH:MM. Never guess a date or time "
+        "that wasn't mentioned."
+    )
+
 _RELATIVE_DATES = {
     "today": lambda: date.today(),
     "tomorrow": lambda: date.today() + timedelta(days=1),
@@ -82,6 +93,7 @@ _RELATIVE_DATES = {
 }
 
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$")
+_CLOCK_RE = re.compile(r"^(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*([ap])\s*:?\s*m\b")
 
 
 def _strip_fences(text: str) -> str:
@@ -106,8 +118,15 @@ def _resolve_time(value: Any) -> Optional[_time_parse]:
     if value is None or value == "":
         return None
     if isinstance(value, str):
+        text = value.strip().lower().replace(".", ":") if value.strip()[:1].isdigit() else value.strip()
+        match = _CLOCK_RE.match(text)
+        if match:  # "10am", "10:30 PM": the model doesn't always answer in ISO form
+            hour, minute = int(match[1]), int(match[2] or 0)
+            if 1 <= hour <= 12 and minute < 60:
+                return _time_parse(hour % 12 + (12 if match[3] == "p" else 0), minute)
+            return None
         try:
-            return _time_parse.fromisoformat(value.strip())
+            return _time_parse.fromisoformat(value.strip()).replace(tzinfo=None)
         except ValueError:
             return None
     return None
@@ -164,7 +183,7 @@ async def classify_entry(raw_text: str) -> tuple[list[Segment], bool]:
     had_api_error = False
     for _attempt in range(3):
         try:
-            content = await sarvam_client.chat_completion(FULL_SYSTEM_PROMPT, raw_text)
+            content = await sarvam_client.chat_completion(_system_prompt(), raw_text)
         except RuntimeError as exc:
             last_error = exc
             had_api_error = True
@@ -249,7 +268,7 @@ async def _sample_once(raw_text: str) -> Optional[list[Segment]]:
     """One extra, higher-temperature classification. Any failure yields None."""
     try:
         content = await sarvam_client.chat_completion(
-            FULL_SYSTEM_PROMPT, raw_text, temperature=_SAMPLE_TEMPERATURE
+            _system_prompt(), raw_text, temperature=_SAMPLE_TEMPERATURE
         )
         segments = parse_segments(content or "")
         return segments or None

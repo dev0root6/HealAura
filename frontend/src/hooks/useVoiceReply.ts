@@ -87,7 +87,7 @@ export function useVoiceReply() {
         cleanup()
         // Heavier moments get a softer delivery.
         const tone = message.needs_support || message.crisis ? 'gentle' : 'warm'
-        const url = await speak(message.content, message.language_code, { voice, tone })
+        const url = await speak(message.content, message.language_code, { voice, tone, live: options.force })
         urlRef.current = url
         const audio = new Audio(url)
         audioRef.current = audio

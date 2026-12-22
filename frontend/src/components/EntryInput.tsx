@@ -1,15 +1,17 @@
 import { AudioLines, Mic, PhoneOff, Square } from 'lucide-react'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { submitAudio, submitEntry } from '../api'
-import type { ChatMode, EntryResponse } from '../api'
+import { answerLive, submitAudio, submitEntry, submitLive } from '../api'
+import type { ChatMode, EntryResponse, LiveAction } from '../api'
 import { useLiveVoice } from '../hooks/useLiveVoice'
 import { useRecorder } from '../hooks/useRecorder'
+import Aura from './Aura'
+import LiveCard from './LiveCard'
 
 interface EntryInputProps {
   mode: ChatMode
   /** Show the turn and reply; resolves when any spoken reply has finished. */
-  onSubmitted: (response: EntryResponse, rawText: string, options?: { live?: boolean }) => Promise<void> | void
+  onSubmitted: (response: EntryResponse, rawText: string, options?: { live?: boolean; silent?: boolean }) => Promise<void> | void
 }
 
 const LIVE_LABEL: Record<string, string> = {
@@ -24,14 +26,38 @@ export default function EntryInput({ mode, onSubmitted }: EntryInputProps) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [action, setAction] = useState<LiveAction | null>(null)
+  const [answering, setAnswering] = useState(false)
   const recorder = useRecorder()
   const live = useLiveVoice({
     onUtterance: async (blob, setPhase) => {
-      const response = await submitAudio(blob, mode)
+      const response = await submitLive(blob, mode)
+      setAction(response.action)
       setPhase('speaking')
       await onSubmitted(response, response.transcript, { live: true })
     },
   })
+
+  async function startLive() {
+    setAction(null)
+    await live.start()
+  }
+
+  async function answer(save: boolean) {
+    if (answering) return
+    setAnswering(true)
+    setError(null)
+    try {
+      const response = await answerLive(save)
+      setAction(response.action)
+      // Not spoken: the mic is open here and would hear it.
+      await onSubmitted(response, '', { silent: true })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setAnswering(false)
+    }
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
@@ -73,29 +99,41 @@ export default function EntryInput({ mode, onSubmitted }: EntryInputProps) {
 
   return (
     <form onSubmit={handleSubmit} className="entry-input">
-      <textarea
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        placeholder="How did your day go? (English / Tamil / Hindi / Tanglish / Hinglish)"
-        rows={window.innerWidth < 560 ? 2 : 3}
-        disabled={busy || recorder.recording || live.active}
-      />
-      {live.active && (
-        <div className={`live-status ${live.state}`} role="status">
-          <span className="live-meter" aria-hidden="true">
-            {[0.15, 0.35, 0.6, 0.35, 0.15].map((w, i) => (
-              <i key={i} style={{ transform: `scaleY(${0.25 + Math.min(1, live.level * (1 + w * 3))})` }} />
-            ))}
-          </span>
-          {LIVE_LABEL[live.state] ?? ''}
+      {live.active ? (
+        <div className="live-panel">
+          <Aura state={live.state} level={live.level} />
+          <p className="live-label" role="status">
+            {LIVE_LABEL[live.state] ?? ''}
+          </p>
+          {!action && (
+            <p className="muted small live-hints">
+              Try “Remind me about my interview tomorrow at 10”, “What's coming up?” or “How was my week?”
+            </p>
+          )}
         </div>
+      ) : (
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="How did your day go? (English / Tamil / Hindi / Tanglish / Hinglish)"
+          rows={window.innerWidth < 560 ? 2 : 3}
+          disabled={busy || recorder.recording}
+        />
+      )}
+      {action && (
+        <LiveCard
+          action={action}
+          busy={answering || live.state === 'thinking'}
+          onAnswer={answer}
+          onClose={() => setAction(null)}
+        />
       )}
       <div className="input-actions">
         {live.supported && (
           <button
             type="button"
             className={`mic live${live.active ? ' recording' : ''}`}
-            onClick={live.active ? live.stop : live.start}
+            onClick={live.active ? live.stop : startLive}
             disabled={busy || recorder.recording}
             aria-pressed={live.active}
             title="Hands-free: talk naturally, pause for 2 seconds and HealAura answers"
@@ -136,6 +174,11 @@ export default function EntryInput({ mode, onSubmitted }: EntryInputProps) {
         </button>
       </div>
       {recorder.recording && <p className="muted recording-hint">Recording… tap stop when done.</p>}
+      {live.active && (
+        <p className="muted small live-privacy">
+          Sarvam turns your voice into text and back. If it isn't responding, ElevenLabs does it instead.
+        </p>
+      )}
       {(error || recorder.error || live.error) && (
         <p className="error">{error ?? recorder.error ?? live.error}</p>
       )}

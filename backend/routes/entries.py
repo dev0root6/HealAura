@@ -16,8 +16,8 @@ import backchannel
 import classify
 import daily
 import db
+import google_client
 import safety
-import sarvam_client
 import trends
 import voice
 from models import (
@@ -51,30 +51,39 @@ async def create_entries(
     Classification and the reply are independent, so they run concurrently —
     the user waits for one round trip, not two.
     """
-    return await _record_entry(user, payload.raw_text, mode=payload.mode)
+    raw_text = payload.raw_text.strip()
+    if not raw_text:
+        raise HTTPException(status_code=400, detail="raw_text cannot be empty")
+    return await finish_entry(user, raw_text, await think(user, raw_text, payload.mode))
 
 
 async def _reply(user: UserOut, raw_text: str, mode: str) -> tuple[str, bool, bool]:
     if mode == "long":
         # Earlier turns are read before this entry is stored, so they exclude it.
-        history = await db.recent_conversation(user.id)
-        return await backchannel.converse(raw_text, history, user.language, user.preferred_name)
+        history, week = await asyncio.gather(db.recent_conversation(user.id), google_client.upcoming(user.id))
+        return await backchannel.converse(raw_text, history, user.language, user.preferred_name, week)
     return await backchannel.respond(raw_text, user.language)
 
 
-async def _record_entry(
-    user: UserOut, text: str, *, language_code: Optional[str] = None, mode: str = "short"
-) -> EntryResponse:
-    """Shared path for typed and spoken entries."""
-    raw_text = text.strip()
-    if not raw_text:
-        raise HTTPException(status_code=400, detail="raw_text cannot be empty")
-
-    classified, answered = await asyncio.gather(
+async def think(user: UserOut, raw_text: str, mode: str):
+    """Classify an entry and write the reply, without storing anything yet."""
+    return await asyncio.gather(
         classify.classify_with_confidence(raw_text),
         _reply(user, raw_text, mode),
         return_exceptions=True,
     )
+
+
+async def finish_entry(
+    user: UserOut, raw_text: str, thought, *, language_code: Optional[str] = None,
+    events: bool = True, crisis: bool = False,
+) -> EntryResponse:
+    """Store what think() worked out. Shared by typed, spoken and live entries.
+
+    events=False leaves out upcoming events, for when live talk is asking about one.
+    crisis=True means another check already found signs of self-harm.
+    """
+    classified, answered = thought
     if isinstance(classified, BaseException):
         logger.warning("Sarvam classification failed for entry: %s", classified)
         raise HTTPException(status_code=502, detail=str(classified)) from classified
@@ -86,10 +95,12 @@ async def _record_entry(
     reply_text, needs_support, model_crisis = answered
     # The phrase safety net also covers the back-channel's fallback paths,
     # which report no flags at all.
-    crisis = safety.is_crisis(raw_text, model_crisis)
+    crisis = safety.is_crisis(raw_text, model_crisis or crisis)
     needs_support = needs_support or crisis
 
     segments, used_fallback = classified
+    if not events:
+        segments = [s for s in segments if not (s.type == "event" and s.event_date)]
     user_msg = await db.insert_message(user.id, "user", raw_text, language_code=language_code)
     stored = await db.insert_segments(
         user.id, raw_text, segments, is_fallback=used_fallback, message_id=user_msg.id
@@ -133,6 +144,12 @@ async def correct_entry(
     )
     if updated is None:
         raise HTTPException(status_code=404, detail="Entry not found")
+    if updated.calendar_synced_at and (updated.corrected_type or updated.entry_type) != "event":
+        try:
+            await google_client.remove_event(user.id, entry_id)
+            await db.set_calendar_synced(entry_id, False)
+        except google_client.GoogleError as exc:
+            logger.warning("Could not remove a corrected entry from the calendar: %s", exc)
     return updated
 
 
@@ -202,6 +219,17 @@ async def create_entry_from_audio(
     Transcription is awaited rather than backgrounded: the reply is the whole
     point of the interaction, and polling for it would break the conversation.
     """
+    transcript, detected_language = await hear(file)
+    recorded = await finish_entry(
+        user, transcript, await think(user, transcript, mode), language_code=detected_language
+    )
+    return AudioEntryResponse(
+        entries=recorded.entries, reply=recorded.reply, transcript=transcript
+    )
+
+
+async def hear(file: UploadFile, *, live: bool = False) -> tuple[str, Optional[str]]:
+    """Check and transcribe an upload. Returns (transcript, detected language code)."""
     audio = await file.read()
     if not audio:
         raise HTTPException(status_code=400, detail="Empty audio upload")
@@ -209,10 +237,11 @@ async def create_entry_from_audio(
         raise HTTPException(status_code=413, detail="Audio too large (limit 15 MB)")
 
     try:
-        transcript, detected_language = await sarvam_client.transcribe(
+        transcript, detected_language = await voice.transcribe(
             audio,
             filename=file.filename or "entry.webm",
             content_type=file.content_type or "audio/webm",
+            live=live,
         )
     except RuntimeError as exc:
         logger.warning("Transcription failed: %s", exc)
@@ -223,10 +252,7 @@ async def create_entry_from_audio(
             status_code=422, detail="Could not make out any speech in that recording"
         )
 
-    recorded = await _record_entry(user, transcript, language_code=detected_language, mode=mode)
-    return AudioEntryResponse(
-        entries=recorded.entries, reply=recorded.reply, transcript=transcript
-    )
+    return transcript, detected_language
 
 
 @router.get("/voices")
@@ -245,7 +271,11 @@ async def speak(
         raise HTTPException(status_code=400, detail="text cannot be empty")
     try:
         audio = await voice.speak(
-            text, language_code=payload.language_code, voice=payload.voice, tone=payload.tone
+            text,
+            language_code=payload.language_code,
+            voice=payload.voice,
+            tone=payload.tone,
+            live=payload.live,
         )
     except RuntimeError as exc:
         logger.warning("Speech synthesis failed: %s", exc)
@@ -253,4 +283,4 @@ async def speak(
     # Streamed because Vercel caps ordinary responses at 4.5 MB, about 90 s of WAV.
     buffer = io.BytesIO(audio)
     chunks = iter(lambda: buffer.read(256 * 1024), b"")
-    return StreamingResponse(chunks, media_type="audio/wav")
+    return StreamingResponse(chunks, media_type=voice.media_type(audio))

@@ -13,6 +13,7 @@ import secrets
 
 from fastapi import APIRouter, Header, HTTPException
 
+import backups
 import db
 import scheduler
 
@@ -27,12 +28,12 @@ async def run_jobs(authorization: str = Header(default="")) -> dict:
     if not secret or not secrets.compare_digest(authorization.encode(), f"Bearer {secret}".encode()):
         raise HTTPException(status_code=401, detail="Unauthorized")
     # Independent: one failing must not stop the other.
-    reminders, purged = await asyncio.gather(
-        scheduler.send_due_reminders(), db.purge_expired_community(), return_exceptions=True
+    reminders, purged, backed_up = await asyncio.gather(
+        scheduler.send_due_reminders(), db.purge_expired_community(), backups.run_due(), return_exceptions=True
     )
-    failed = [r for r in (reminders, purged) if isinstance(r, BaseException)]
+    failed = [r for r in (reminders, purged, backed_up) if isinstance(r, BaseException)]
     for exc in failed:
         logger.error("Scheduled job failed", exc_info=exc)
     if failed:
         raise HTTPException(status_code=500, detail="A scheduled job failed; see the logs.")
-    return {"reminders_sent": reminders, "messages_purged": purged[0], "images_purged": purged[1]}
+    return {"reminders_sent": reminders, "messages_purged": purged[0], "images_purged": purged[1], "backups": backed_up}

@@ -6,7 +6,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+import backups
 import db
+import elevenlabs_client
+import google_client
 import groq_client
 import sarvam_client
 import scheduler
@@ -38,12 +41,15 @@ async def lifespan(_app: FastAPI):
         background = [
             asyncio.create_task(_purge_community_forever()),
             asyncio.create_task(scheduler.run_forever()),  # event reminder emails
+            asyncio.create_task(backups.run_forever()),  # diary copies to Google Drive
         ]
     yield
     for task in background:
         task.cancel()
     await sarvam_client.close_client()
     await groq_client.close_client()
+    await elevenlabs_client.close_client()
+    await google_client.close_client()
     await db.close_pool()
 
 
@@ -64,7 +70,9 @@ from routes.community import router as community_router  # noqa: E402
 from routes.entries import router as entries_router  # noqa: E402
 from routes.events import router as events_router  # noqa: E402
 from routes.friends import router as friends_router  # noqa: E402
+from routes.google import router as google_router  # noqa: E402
 from routes.jobs import router as jobs_router  # noqa: E402
+from routes.live import router as live_router  # noqa: E402
 from routes.support import router as support_router  # noqa: E402
 
 app.include_router(auth_router)
@@ -74,3 +82,5 @@ app.include_router(support_router)
 app.include_router(community_router)
 app.include_router(friends_router)
 app.include_router(jobs_router)
+app.include_router(google_router)
+app.include_router(live_router)

@@ -16,6 +16,10 @@ export interface Entry {
   message_id: string | null
   /** When the email reminder for this event went out, if it has. */
   reminder_sent_at: string | null
+  /** Short name shown instead of the journal text, once edited or added by voice. */
+  event_title: string | null
+  /** When this version was put in Google Calendar; null if it isn't there. */
+  calendar_synced_at: string | null
   created_at: string
 }
 
@@ -148,7 +152,52 @@ export async function getEvents(): Promise<Entry[]> {
   return request<Entry[]>(`${BASE}/events`)
 }
 
+export type CalendarResult = 'added' | 'off' | 'failed'
+
+export async function suggestEventTitle(id: string): Promise<string> {
+  return (await request<{ title: string }>(`${BASE}/events/${id}/title`, { method: 'POST' })).title
+}
+
+export async function saveEvent(
+  id: string,
+  event: { title: string; event_date: string; event_time: string | null; add_to_calendar: boolean },
+): Promise<{ event: Entry; calendar: CalendarResult }> {
+  return request(`${BASE}/events/${id}`, { method: 'PUT', body: JSON.stringify(event) })
+}
+
+export async function removeEvent(id: string): Promise<{ calendar_copy_left: boolean }> {
+  return request(`${BASE}/events/${id}`, { method: 'DELETE' })
+}
+
+/** What a live-talk turn did, for the card on screen. */
+export interface LiveAction {
+  kind: 'ask' | 'confirm' | 'saved' | 'cancelled' | 'upcoming' | 'mood'
+  title: string | null
+  when: string | null
+  calendar: CalendarResult | null
+  items: { title: string; when: string }[]
+  counts: { good: number; hard: number; other: number } | null
+}
+
+export interface LiveResponse extends AudioEntryResponse {
+  action: LiveAction | null
+}
+
+/** One hands-free turn. HealAura may also do something: see `action`. */
+export async function submitLive(blob: Blob, mode: ChatMode): Promise<LiveResponse> {
+  return uploadAudio<LiveResponse>(`${BASE}/entries/live`, blob, mode)
+}
+
+/** The Save and Cancel buttons on a live-talk card. */
+export async function answerLive(save: boolean): Promise<LiveResponse> {
+  return request<LiveResponse>(`${BASE}/entries/live/answer`, { method: 'POST', body: JSON.stringify({ save }) })
+}
+
 export async function submitAudio(blob: Blob, mode: ChatMode = 'short'): Promise<AudioEntryResponse> {
+  return uploadAudio<AudioEntryResponse>(`${BASE}/entries/audio`, blob, mode)
+}
+
+async function uploadAudio<T>(path: string, blob: Blob, mode: ChatMode): Promise<T> {
   const form = new FormData()
   // The extension matters to the API's format sniffing, so keep it in step
   // with whatever MIME type MediaRecorder actually gave us.
@@ -156,7 +205,7 @@ export async function submitAudio(blob: Blob, mode: ChatMode = 'short'): Promise
   form.append('file', blob, `entry.${ext}`)
   form.append('mode', mode)
 
-  const resp = await fetch(`${BASE}/entries/audio`, {
+  const resp = await fetch(path, {
     method: 'POST',
     headers: authHeaders(),
     body: form,
@@ -171,7 +220,7 @@ export async function submitAudio(blob: Blob, mode: ChatMode = 'short'): Promise
     }
     throw new Error(detail)
   }
-  return resp.json() as Promise<AudioEntryResponse>
+  return resp.json() as Promise<T>
 }
 
 // --- auth ---
@@ -289,6 +338,70 @@ export async function logout(): Promise<void> {
 
 export async function fetchMe(): Promise<User> {
   return request<User>(`${BASE}/auth/me`)
+}
+
+// --- Google: sign-in, and optional Calendar and Drive ---
+export type GoogleFeature = 'calendar' | 'calendar_read' | 'drive'
+export type BackupEvery = 'daily' | 'weekly' | 'monthly'
+export type RoutineKind = 'checkin' | 'breathe' | 'winddown'
+export type Routines = Partial<Record<RoutineKind, { time: string; weekdays_only: boolean }>>
+
+export interface GoogleConnection {
+  enabled: boolean
+  email: string | null
+  /** Google ended the access; the person has to allow it again. */
+  needs_reconnect: boolean
+  calendar: boolean
+  calendar_read: boolean
+  drive: boolean
+  routines: Routines
+  backup: { every: BackupEvery | null; last_at: string | null; problem: 'failed' | 'reconnect' | null }
+}
+
+export async function googleEnabled(): Promise<boolean> {
+  return (await request<{ enabled: boolean }>(`${BASE}/auth/google/status`)).enabled
+}
+
+/** Leaves the app for Google's own page, which returns here when done. */
+export async function goToGoogle(purpose: 'login' | GoogleFeature): Promise<void> {
+  const { url } = await request<{ url: string }>(`${BASE}/auth/google/start`, {
+    method: 'POST',
+    body: JSON.stringify({ purpose }),
+  })
+  window.location.assign(url)
+}
+
+export async function finishGoogleSignIn(code: string): Promise<User> {
+  const res = await request<{ token: string; user: User }>(`${BASE}/auth/google/finish`, {
+    method: 'POST',
+    body: JSON.stringify({ code }),
+  })
+  setToken(res.token)
+  return res.user
+}
+
+export async function getGoogleConnection(): Promise<GoogleConnection> {
+  return request<GoogleConnection>(`${BASE}/auth/google/connection`)
+}
+
+export async function disconnectGoogle(): Promise<void> {
+  await request(`${BASE}/auth/google/connection`, { method: 'DELETE' })
+}
+
+export async function setRoutine(kind: RoutineKind, at: string | null, weekdaysOnly: boolean): Promise<Routines> {
+  return request<Routines>(`${BASE}/auth/google/routines`, {
+    method: 'PUT',
+    body: JSON.stringify({ kind, at, weekdays_only: weekdaysOnly }),
+  })
+}
+
+/** Automatic diary backup to Drive; null turns it off. */
+export async function setBackup(every: BackupEvery | null): Promise<void> {
+  await request(`${BASE}/auth/google/backup`, { method: 'PUT', body: JSON.stringify({ every }) })
+}
+
+export async function saveDiaryToDrive(): Promise<{ url: string; pages: number }> {
+  return request(`${BASE}/auth/google/diary`, { method: 'POST' })
 }
 
 // --- close friends ---
@@ -503,12 +616,12 @@ export async function getVoices(): Promise<VoiceOption[]> {
 export async function speak(
   text: string,
   languageCode: string | null,
-  options: { voice?: string; tone?: 'warm' | 'gentle' } = {},
+  options: { voice?: string; tone?: 'warm' | 'gentle'; live?: boolean } = {},
 ): Promise<string> {
   const resp = await fetch(`${BASE}/entries/speech`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
-    body: JSON.stringify({ text, language_code: languageCode, voice: options.voice, tone: options.tone }),
+    body: JSON.stringify({ text, language_code: languageCode, ...options }),
   })
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
   return URL.createObjectURL(await resp.blob())

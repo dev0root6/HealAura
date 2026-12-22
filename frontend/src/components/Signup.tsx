@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import { ArrowLeft, KeyRound, MailCheck } from 'lucide-react'
 import { completeRegistration, startRegistration, verifyRegistration } from '../api'
 import type { User } from '../api'
+import GoogleButton from './GoogleButton'
 import Logo from './Logo'
 
 interface SignupProps {
@@ -103,6 +104,7 @@ export default function Signup({ onSignedUp, onBack, onSignIn }: SignupProps) {
           ))}
         </ol>
 
+        {step === 'email' && <GoogleButton onError={setError} />}
         {step === 'email' && (
           <form onSubmit={sendCode} className="stack">
             <p className="muted center">

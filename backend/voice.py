@@ -9,8 +9,13 @@ Two families, chosen by the user in the app:
     the same gender instead.
 If Orpheus is unavailable (e.g. its terms aren't accepted on the Groq account
 yet) or fails, the reply falls back to Sarvam rather than going silent.
+
+Sarvam in turn is backed up by ElevenLabs, for both hearing and speaking, when
+it fails or takes too long. Without an ElevenLabs key there is no backup and
+Sarvam gets its normal, longer time limit.
 """
 
+import asyncio
 import io
 import logging
 import re
@@ -18,10 +23,16 @@ import time
 import wave
 from typing import Optional
 
+import elevenlabs_client
 import groq_client
 import sarvam_client
 
 logger = logging.getLogger(__name__)
+
+# How long Sarvam gets before ElevenLabs takes over: short in live talk, where the
+# person is waiting in silence, longer for a recording or a long reply.
+LIVE_TIMEOUT = 10.0
+NORMAL_TIMEOUT = 30.0
 
 # id -> engine, gender, display label, family. Ids are the providers' speaker ids.
 VOICES: dict[str, dict] = {
@@ -159,8 +170,9 @@ async def speak(
     language_code: Optional[str] = None,
     voice: Optional[str] = None,
     tone: Optional[str] = None,
+    live: bool = False,
 ) -> bytes:
-    """Render one reply as WAV bytes. Raises RuntimeError only if every engine fails."""
+    """Render one reply as WAV or MP3 bytes. Raises RuntimeError only if every engine fails."""
     voice = voice if voice in VOICES else DEFAULT_VOICE
     tone = tone if tone in _PACE else "warm"
     spec = VOICES[voice]
@@ -176,6 +188,53 @@ async def speak(
     else:
         speaker = voice
 
-    return await sarvam_client.synthesize(
-        text, language_code=language_code, speaker=speaker, pace=_PACE[tone]
+    async def backup() -> bytes:
+        return await elevenlabs_client.synthesize(text, gender=spec["gender"])
+
+    return await _with_backup(
+        "speaking",
+        live,
+        lambda timeout: sarvam_client.synthesize(
+            text, language_code=language_code, speaker=speaker, pace=_PACE[tone], timeout=timeout
+        ),
+        backup,
     )
+
+
+async def _with_backup(what: str, live: bool, primary, backup):
+    """Run `primary(timeout)`, switching to `backup()` if it fails or runs out of time."""
+    if not elevenlabs_client.available():
+        return await primary(None)
+    timeout = LIVE_TIMEOUT if live else NORMAL_TIMEOUT
+    try:
+        # httpx limits each network step, not the whole call, hence the outer limit.
+        return await asyncio.wait_for(primary(timeout), timeout)
+    except (RuntimeError, TimeoutError) as exc:
+        logger.warning("Sarvam failed at %s, using ElevenLabs: %r", what, exc)
+        try:
+            return await backup()
+        except RuntimeError as backup_exc:
+            logger.warning("ElevenLabs also failed at %s: %s", what, backup_exc)
+            raise RuntimeError("The voice service isn't responding. Please try again.") from backup_exc
+
+
+async def transcribe(
+    audio: bytes, *, filename: str, content_type: str, live: bool = False
+) -> tuple[str, Optional[str]]:
+    """Speech to text. Returns (transcript, detected language code)."""
+
+    async def backup() -> tuple[str, Optional[str]]:
+        return await elevenlabs_client.transcribe(audio, filename=filename, content_type=content_type)
+
+    return await _with_backup(
+        "listening",
+        live,
+        lambda timeout: sarvam_client.transcribe(
+            audio, filename=filename, content_type=content_type, timeout=timeout
+        ),
+        backup,
+    )
+
+
+def media_type(audio: bytes) -> str:
+    return "audio/wav" if audio[:4] == b"RIFF" else "audio/mpeg"

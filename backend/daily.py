@@ -96,7 +96,7 @@ async def summary_for(user: UserOut, day: date, *, refresh: bool = False) -> Opt
     Returns None when the person wrote nothing that day. Raises RuntimeError if
     the model can't be reached and there's no earlier page to show.
     """
-    messages = [m for m in await db.fetch_messages_by_date(user.id, day) if m.role == "user"]
+    messages = [m for m in await db.fetch_messages_by_date(user.id, day) if m.role == "user" and m.kind != "action"]
     if not messages:
         return None
     existing = await db.get_day_summary(user.id, day)

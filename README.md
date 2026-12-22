@@ -28,6 +28,8 @@ HealAura is a web app that helps students manage stress through structured daily
 ### Talk with AI
 The daily reflection journal. Choose **Short** replies (a few listening words) or **Conversation** mode (HealAura reflects on today's turns and asks a follow-up). **Live talk** is hands-free: speak naturally, and a 2-second pause sends; the reply is spoken back and HealAura listens again.
 
+Live talk can also do things when asked, in any supported language: save a reminder ("I have an interview tomorrow at 10", read back and saved only after a yes), say what's coming up, and sum up the week's mood. Every turn is checked for crisis language first.
+
 ### Community
 Discord-style channels (`#general`, `#exam-stress`, `#placements`, `#late-night`, `#small-wins`, `#vent`, plus user-created ones), all real-time over WebSocket: instant messages, typing indicators, presence counts, unread and @mention badges. Everyone picks a unique **community alias**. `@HealAura` asks the AI. **AI companions** (labelled as AI) offer supportive replies. Images can be shared (re-encoded, EXIF stripped). **Messages and images disappear after 24 hours.**
 
@@ -46,6 +48,12 @@ HealAura writes the day as a first-person diary page — title, mood, highlights
 ### Email Reminders
 Events you mention ("interview tomorrow at 10") are emailed 1 hour before, or at 8 AM on the day if there's no time.
 
+### Google (optional)
+- **Sign in with Google**: uses only the name and email address.
+- **Calendar**: reminders can be copied to a separate "HealAura" calendar, with a short neutral name instead of journal text. Edits and deletions made in HealAura follow. Check-in, short break and wind-down slots can be added too.
+- **Know my week**: a separate permission that lets HealAura read the next 7 days of the main calendar. Event names are sent to the AI that writes the replies.
+- **Drive**: saves the whole diary as one Google Doc, on request or automatically every day, week or month. HealAura can only see files it made.
+
 ### Accounts & Profiles
 Self-registration with email verification (6-digit code). Profile: preferred name, language (12 options including Tanglish/Hinglish), interests, and a verified email.
 
@@ -53,7 +61,7 @@ Self-registration with email verification (6-digit code). Profile: preferred nam
 Each classification gets a confidence score via self-consistency (multiple concurrent LLM calls). Low-confidence segments are surfaced with "I'm not sure I read this one right — is it?" for user confirmation.
 
 ### Voice
-7 Indian voices (Sarvam Bulbul) and 6 international voices (Groq Orpheus, English). Replies follow the language the person writes in.
+If Sarvam fails or is too slow, ElevenLabs takes over speech-to-text and text-to-speech (when `ELEVENLABS_API_KEY` is set). 7 Indian voices (Sarvam Bulbul) and 6 international voices (Groq Orpheus, English). Replies follow the language the person writes in.
 
 ## Architecture
 
@@ -115,6 +123,9 @@ cp .env.example .env
 | `SMTP_HOST` / `SMTP_PORT` | no | Defaults `smtp.gmail.com` / `587` |
 | `SMTP_FROM_NAME` | no | Sender display name (default `HealAura`) |
 | `GROQ_API_KEY` | for companions | Groq key for community companions and Orpheus voice |
+| `ELEVENLABS_API_KEY` | no | Backup for speech when Sarvam fails |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | for Google | OAuth client, see [Google setup](#google-setup) |
+| `APP_URL` | no | Address people open, used for Google's return link (default `http://localhost:5173`, or the production domain on Vercel) |
 | `GROQ_CHAT_MODEL` | no | Companion model (default `openai/gpt-oss-20b`) |
 | `COMMUNITY_COMPANIONS` | no | `0` disables companions (default on) |
 | `CONFIDENCE_SAMPLES` | no | Extra classification samples per entry (default `2`; `0` disables) |
@@ -122,6 +133,15 @@ cp .env.example .env
 | `NEON_FORCE_IPV4` | no | Force IPv4 for Neon connections on networks with broken IPv6 |
 
 Without `SMTP_USER` / `SMTP_PASSWORD` the app runs fine — email features are skipped, and sign-up codes print to the backend log.
+
+### Google setup
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), choose a project and enable the **Google Calendar API** and **Google Drive API**.
+2. On the OAuth consent screen, choose External and add the people who will use it as **test users** (up to 100). In testing mode Google ends Calendar and Drive access after 7 days, and HealAura asks the person to connect again.
+3. Create an OAuth client of type **Web application** with these authorised redirect URIs:
+   - `http://localhost:5173/auth/google/callback`
+   - `https://<your-domain>/auth/google/callback`
+4. Put its ID and secret in `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Changing the secret later disconnects everyone's Calendar and Drive, because stored tokens are encrypted with it.
 
 ### Backend (port 8000)
 
@@ -152,11 +172,12 @@ Frontend and API deploy together as one project (`vercel.json`, using Vercel Ser
 1. `npx vercel login`, then `npx vercel link` in the repo root.
 2. Add these environment variables for Production: `NEON_DATABASE_URL`, `SARVAM_API_KEY`, `GROQ_API_KEY`,
    `SMTP_USER`, `SMTP_PASSWORD`, and `CRON_SECRET` (a random string of 16+ characters). Don't set `NEON_FORCE_IPV4`.
+   Optional: `ELEVENLABS_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
 3. `npx vercel deploy --prod`
 
 What differs from running locally:
 
-- Event reminders and the 24-hour community clean-up run from a schedule (`/jobs/run`) every 15 minutes instead of
+- Event reminders, automatic diary backups and the 24-hour community clean-up run from a schedule (`/jobs/run`) every 15 minutes instead of
   in-process loops, so a "1 hour before" email can arrive about 30 to 60 minutes before the event.
 - The API runs as several instances. Live community events travel between them through Postgres `LISTEN/NOTIFY`,
   which uses Neon's direct (non-pooled) host.
@@ -187,7 +208,15 @@ Interactive docs at `http://127.0.0.1:8000/docs` while the backend runs. All end
 | `POST` | `/entries/audio` | Submit voice entry |
 | `POST` | `/entries/speech` | Synthesize spoken reply |
 | `GET` | `/entries/voices` | Available voices |
+| `POST` | `/entries/live` | One Live talk turn, may act on a request |
+| `POST` | `/entries/live/answer` | Save or cancel the waiting reminder |
 | `GET` | `/events` | List reminders |
+| `PUT` / `DELETE` | `/events/{id}` | Edit / remove a reminder (and its calendar copy) |
+| `POST` | `/auth/google/start` | Link to Google for sign-in or one permission |
+| `GET` / `DELETE` | `/auth/google/connection` | View / disconnect Google |
+| `PUT` | `/auth/google/routines` | Repeating self-care slot in the calendar |
+| `POST` | `/auth/google/diary` | Save the diary to Drive now |
+| `PUT` | `/auth/google/backup` | Automatic backup: `daily`, `weekly`, `monthly` or off |
 | `GET` / `POST` | `/friends` | List / add close friends |
 | `DELETE` | `/friends/{id}` | Remove a friend |
 | `GET` | `/friends/alerts` | Check-in history |

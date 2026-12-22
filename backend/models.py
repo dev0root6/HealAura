@@ -57,7 +57,30 @@ class EntryOut(BaseModel):
     is_fallback: bool = False
     message_id: Optional[UUID] = None
     reminder_sent_at: Optional[datetime] = None
+    # Short name shown instead of the journal text; set when a reminder is edited or spoken.
+    event_title: Optional[str] = None
+    calendar_synced_at: Optional[datetime] = None
     created_at: datetime
+
+
+class EventEdit(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
+    event_date: date
+    event_time: Optional[time] = None
+    add_to_calendar: bool = False
+
+    @field_validator("title")
+    @classmethod
+    def _clean_title(cls, v: str) -> str:
+        v = " ".join(v.split())
+        if not v:
+            raise ValueError("title cannot be empty")
+        return v
+
+
+class EventSaved(BaseModel):
+    event: EntryOut
+    calendar: Literal["added", "off", "failed"]
 
 
 class MessageOut(BaseModel):
@@ -92,6 +115,23 @@ class AudioEntryResponse(EntryResponse):
     transcript: str
 
 
+class LiveAction(BaseModel):
+    """What a live-talk turn did, for the card on screen."""
+
+    kind: Literal["ask", "confirm", "saved", "cancelled", "upcoming", "mood"]
+    title: Optional[str] = None
+    when: Optional[str] = None
+    event_date: Optional[date] = None
+    event_time: Optional[time] = None
+    calendar: Optional[Literal["added", "off", "failed"]] = None
+    items: list[dict] = []
+    counts: Optional[dict[str, int]] = None
+
+
+class LiveResponse(AudioEntryResponse):
+    action: Optional[LiveAction] = None
+
+
 class SpeechRequest(BaseModel):
     text: str = Field(min_length=1)
     language_code: Optional[str] = None
@@ -99,6 +139,8 @@ class SpeechRequest(BaseModel):
     voice: Optional[str] = None
     # "warm" for ordinary replies, "gentle" for heavy moments.
     tone: Optional[str] = None
+    # Live talk switches to the backup voice sooner.
+    live: bool = False
 
 
 def _valid_email(v: str) -> str:

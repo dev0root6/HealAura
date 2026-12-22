@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import { Check, MailCheck, Plus, X } from 'lucide-react'
 import { getLanguages, startAddEmail, updateProfile, verifyAddEmail } from '../api'
 import type { Language, User } from '../api'
+import GoogleConnect from './GoogleConnect'
 
 interface ProfileSetupProps {
   user: User
@@ -241,6 +242,8 @@ export default function ProfileSetup({ user, onboarding, onSaved, onClose }: Pro
             </>
           )}
         </div>
+
+        {!onboarding && <GoogleConnect />}
 
         {error && <p className="error">{error}</p>}
         <div className="modal-actions">

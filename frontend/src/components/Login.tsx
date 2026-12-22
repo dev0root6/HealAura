@@ -3,20 +3,23 @@ import type { FormEvent } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { login } from '../api'
 import type { User } from '../api'
+import GoogleButton from './GoogleButton'
 import Logo from './Logo'
 
 interface LoginProps {
+  /** Why signing in with Google didn't work, if it was just tried. */
+  notice: string | null
   onLoggedIn: (user: User) => void
   onBack: () => void
   onSignUp: () => void
   onForgot: () => void
 }
 
-export default function Login({ onLoggedIn, onBack, onSignUp, onForgot }: LoginProps) {
+export default function Login({ notice, onLoggedIn, onBack, onSignUp, onForgot }: LoginProps) {
   const [identity, setIdentity] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(notice)
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
@@ -45,6 +48,7 @@ export default function Login({ onLoggedIn, onBack, onSignUp, onForgot }: LoginP
           <span className="brand">HealAura</span>
         </h1>
         <p className="muted center">Welcome back. Sign in to continue.</p>
+        <GoogleButton onError={setError} />
         <form onSubmit={handleSubmit} className="stack">
           <label className="field">
             <span>Email or username</span>

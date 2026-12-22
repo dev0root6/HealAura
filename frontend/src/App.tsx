@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { fetchMe, getToken, logout } from './api'
+import { fetchMe, finishGoogleSignIn, getToken, logout } from './api'
 import type { User } from './api'
 import BootScreen from './components/BootScreen'
 import Landing from './components/Landing'
@@ -7,6 +7,7 @@ import Login from './components/Login'
 import ForgotPassword from './components/ForgotPassword'
 import Signup from './components/Signup'
 import AppShell from './components/AppShell'
+import { googleNotice, readGoogleResult } from './google'
 
 type View = 'landing' | 'login' | 'signup' | 'forgot' | 'app'
 
@@ -22,10 +23,15 @@ const FIRST_VISIT = (() => {
   }
 })()
 
+// Also read once: the address is cleaned up straight away.
+const GOOGLE_RESULT = readGoogleResult()
+let googleSignIn: Promise<User> | null = null
+
 export default function App() {
   const [user, setUser] = useState<User | null>(null)
   const [view, setView] = useState<View>('landing')
   const [booting, setBooting] = useState(true)
+  const [googleError, setGoogleError] = useState(() => googleNotice(GOOGLE_RESULT))
   // The loading screen gets a moment to breathe on the first visit of a
   // session, and a quick fade after that. It then plays its exit.
   const [minShown, setMinShown] = useState(false)
@@ -45,7 +51,23 @@ export default function App() {
 
   // Resume an existing session on load.
   useEffect(() => {
+    if (GOOGLE_RESULT?.startsWith('signin=')) {
+      // The code works once, so StrictMode's second run shares the first one's request.
+      googleSignIn ??= finishGoogleSignIn(GOOGLE_RESULT.slice('signin='.length))
+      googleSignIn
+        .then((u) => {
+          setUser(u)
+          setView('app')
+        })
+        .catch((err) => {
+          setGoogleError(err instanceof Error ? err.message : String(err))
+          setView('login')
+        })
+        .finally(() => setBooting(false))
+      return
+    }
     if (!getToken()) {
+      if (GOOGLE_RESULT) setView('login')
       setBooting(false)
       return
     }
@@ -73,10 +95,11 @@ export default function App() {
 
   let content
   if (view === 'app' && user) {
-    content = <AppShell user={user} onLogout={handleLogout} onUserChange={setUser} />
+    content = <AppShell user={user} onLogout={handleLogout} onUserChange={setUser} googleResult={GOOGLE_RESULT} />
   } else if (view === 'login') {
     content = (
       <Login
+        notice={googleError}
         onLoggedIn={handleLoggedIn}
         onBack={() => setView('landing')}
         onSignUp={() => setView('signup')}

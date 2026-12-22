@@ -25,6 +25,7 @@ import Counsellors from './Counsellors'
 import Community from './Community'
 import { useVoiceReply } from '../hooks/useVoiceReply'
 import Logo from './Logo'
+import { googleNotice } from '../google'
 
 type Tab = 'ai' | 'day' | 'trends' | 'community' | 'counsellors' | 'friends'
 
@@ -42,6 +43,8 @@ interface AppShellProps {
   user: User
   onLogout: () => void
   onUserChange: (user: User) => void
+  /** What came back from Google's page, if the person has just been there. */
+  googleResult: string | null
 }
 
 const SETUP_SNOOZE_KEY = 'healaura:setup-snoozed'
@@ -54,7 +57,7 @@ function setupSnoozed(): boolean {
   }
 }
 
-export default function AppShell({ user, onLogout, onUserChange }: AppShellProps) {
+export default function AppShell({ user, onLogout, onUserChange, googleResult }: AppShellProps) {
   const tabs: { id: Tab; label: string; icon: LucideIcon }[] = [
     { id: 'ai', label: 'Talk with AI', icon: MessageCircleHeart },
     { id: 'day', label: 'Daily life', icon: BookHeart },
@@ -104,6 +107,8 @@ export default function AppShell({ user, onLogout, onUserChange }: AppShellProps
   // Accounts that haven't finished setup (older accounts, or skipped) are asked once per session.
   const [profileOpen, setProfileOpen] = useState(() => !user.setup_complete && !setupSnoozed())
 
+  const [notice, setNotice] = useState(() => googleNotice(googleResult))
+
   function closeProfile() {
     setProfileOpen(false)
     if (!user.setup_complete) {
@@ -132,7 +137,7 @@ export default function AppShell({ user, onLogout, onUserChange }: AppShellProps
     refresh()
   }, [refresh])
 
-  function handleSubmitted(response: EntryResponse, rawText: string, options: { live?: boolean } = {}) {
+  function handleSubmitted(response: EntryResponse, rawText: string, options: { live?: boolean; silent?: boolean } = {}) {
     const userTurn: Message = {
       id: response.entries[0]?.message_id ?? `local-${response.reply.id}`,
       role: 'user',
@@ -143,9 +148,11 @@ export default function AppShell({ user, onLogout, onUserChange }: AppShellProps
       language_code: response.reply.language_code,
       created_at: response.reply.created_at,
     }
-    setMessages((prev) => [...prev, userTurn, response.reply])
+    // A tapped answer in Live talk has no words of its own to show.
+    setMessages((prev) => [...prev, ...(rawText ? [userTurn] : []), response.reply])
     setEntries((prev) => [...prev, ...response.entries])
     setEventsKey((k) => k + 1)
+    if (options.silent) return
     // Live talk always speaks the reply, and waits for it before listening again.
     return voice.play(response.reply, { force: options.live })
   }
@@ -233,6 +240,14 @@ export default function AppShell({ user, onLogout, onUserChange }: AppShellProps
         </div>
       </header>
 
+      {notice && (
+        <div className="setup-banner glass" role="status">
+          <span>{notice}</span>
+          <button type="button" className="ghost" onClick={() => setNotice(null)}>
+            Got it
+          </button>
+        </div>
+      )}
       {!user.setup_complete && !profileOpen && (
         <div className="setup-banner glass" role="status">
           <span>
