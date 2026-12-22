@@ -1848,6 +1848,11 @@ button.mic.live.recording {
   background: linear-gradient(120deg, var(--o1), var(--o2));
   border-color: transparent;
 }
+button.mic.mute.muted-on {
+  color: #fff;
+  background: var(--text-h);
+  border-color: transparent;
+}
 .live-panel {
   display: flex;
   flex-direction: column;

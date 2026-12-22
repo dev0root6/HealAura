@@ -1,4 +1,4 @@
-import { AudioLines, Mic, PhoneOff, Square } from 'lucide-react'
+import { AudioLines, Mic, MicOff, PhoneOff, Square } from 'lucide-react'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { answerLive, submitAudio, submitEntry, submitLive } from '../api'
@@ -20,6 +20,12 @@ const LIVE_LABEL: Record<string, string> = {
   hearing: "I'm listening…",
   thinking: 'Thinking…',
   speaking: 'Speaking…',
+}
+
+function liveLabel(state: string, muted: boolean): string {
+  if (muted && state === 'listening') return 'Mic is off. Tap Unmute to talk.'
+  if (muted && state === 'hearing') return 'Mic is off. Sending what you said…'
+  return LIVE_LABEL[state] ?? ''
 }
 
 export default function EntryInput({ mode, onSubmitted }: EntryInputProps) {
@@ -101,9 +107,9 @@ export default function EntryInput({ mode, onSubmitted }: EntryInputProps) {
     <form onSubmit={handleSubmit} className="entry-input">
       {live.active ? (
         <div className="live-panel">
-          <Aura state={live.state} level={live.level} />
+          <Aura state={live.muted && live.state === 'listening' ? 'off' : live.state} level={live.level} />
           <p className="live-label" role="status">
-            {LIVE_LABEL[live.state] ?? ''}
+            {liveLabel(live.state, live.muted)}
           </p>
           {!action && (
             <p className="muted small live-hints">
@@ -129,6 +135,19 @@ export default function EntryInput({ mode, onSubmitted }: EntryInputProps) {
         />
       )}
       <div className="input-actions">
+        {live.active && (
+          <button
+            type="button"
+            className={`mic mute${live.muted ? ' muted-on' : ''}`}
+            onClick={live.toggleMute}
+            disabled={live.state === 'starting'}
+            aria-pressed={live.muted}
+            aria-label="Mute mic"
+          >
+            {live.muted ? <MicOff size={16} aria-hidden="true" /> : <Mic size={16} aria-hidden="true" />}
+            {live.muted ? 'Unmute' : 'Mute'}
+          </button>
+        )}
         {live.supported && (
           <button
             type="button"
@@ -169,9 +188,11 @@ export default function EntryInput({ mode, onSubmitted }: EntryInputProps) {
             )}
           </button>
         )}
-        <button type="submit" disabled={busy || recorder.recording || live.active || !text.trim()}>
-          {busy ? 'Listening…' : 'Tell'}
-        </button>
+        {!live.active && (
+          <button type="submit" disabled={busy || recorder.recording || !text.trim()}>
+            {busy ? 'Listening…' : 'Tell'}
+          </button>
+        )}
       </div>
       {recorder.recording && <p className="muted recording-hint">Recording… tap stop when done.</p>}
       {live.active && (
