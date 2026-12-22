@@ -1,4 +1,4 @@
-import { CalendarCheck, CalendarClock, CalendarPlus, ChartSpline, X } from 'lucide-react'
+import { CalendarCheck, CalendarClock, CalendarPlus, ChartSpline, MapPin, X } from 'lucide-react'
 import type { LiveAction } from '../api'
 
 interface LiveCardProps {
@@ -10,22 +10,33 @@ interface LiveCardProps {
 
 /** Shows what HealAura is about to do, or has just done, in Live talk. */
 export default function LiveCard({ action, busy, onAnswer, onClose }: LiveCardProps) {
-  const { kind, title, when, items, counts } = action
+  const { kind, title, when, items, counts, place } = action
   if (kind === 'cancelled') return null
-  const Icon =
-    kind === 'saved' ? CalendarCheck : kind === 'mood' ? ChartSpline : kind === 'upcoming' ? CalendarClock : CalendarPlus
+  const Icon = place
+    ? MapPin
+    : kind === 'saved' ? CalendarCheck : kind === 'mood' ? ChartSpline : kind === 'upcoming' ? CalendarClock : CalendarPlus
 
   return (
     <div className={`live-card ${kind}`}>
       <Icon size={20} aria-hidden="true" />
       <div className="live-card-body">
-        {(kind === 'ask' || kind === 'confirm') && (
+        {place && (
+          <>
+            <strong>
+              {kind === 'saved' ? `Saved to ${place.list_name}: ` : ''}
+              {title ?? 'Which place?'}
+            </strong>
+            {title && <span>{place.on_map ? place.area : 'Not found on the map'}</span>}
+            {kind === 'saved' && <span className="muted small">See it in My places</span>}
+          </>
+        )}
+        {!place && (kind === 'ask' || kind === 'confirm') && (
           <>
             <strong>{title}</strong>
             <span>{when ?? 'Which day?'}</span>
           </>
         )}
-        {kind === 'saved' && (
+        {!place && kind === 'saved' && (
           <>
             <strong>Reminder saved: {title}</strong>
             <span>{when}</span>

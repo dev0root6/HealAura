@@ -2406,3 +2406,69 @@ fieldset.field legend,
 @media (prefers-reduced-motion: reduce) {
   .skeleton { animation: none; }
 }
+
+/* --- My places --- */
+.places-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.place-map {
+  display: block;
+  width: 100%;
+  height: clamp(260px, 45vh, 420px);
+  margin: 12px 0;
+  border: 1px solid rgba(255, 138, 90, 0.35);
+  border-radius: 16px;
+  isolation: isolate; /* keeps the map's own layers below menus and pop-ups */
+}
+.place-pin span {
+  display: block;
+  width: 22px;
+  height: 22px;
+  margin: 0 2px;
+  border: 3px solid #fff;
+  border-radius: 50% 50% 50% 0;
+  background: linear-gradient(135deg, var(--o1), var(--o2));
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  transform: rotate(-45deg);
+}
+.place-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
+}
+.place-card {
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 138, 90, 0.25);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.55);
+}
+.place-card.selected { border-color: var(--o2); }
+.place-open {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  color: var(--text-h);
+  background: none;
+  border: none;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.place-note { margin-top: 4px; }
+.place-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+.place-meta a { color: inherit; }

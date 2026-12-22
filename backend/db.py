@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import asyncpg
 from dotenv import load_dotenv
 
-from models import ChannelOut, CommunityMessageOut, EntryOut, FriendOut, MessageOut, Segment, UserOut
+from models import ChannelOut, CommunityMessageOut, EntryOut, FriendOut, MessageOut, PlaceOut, Segment, UserOut
 
 load_dotenv()
 
@@ -234,6 +234,22 @@ CREATE TABLE IF NOT EXISTS pending_actions (
     user_id UUID PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
     payload TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Places they asked to remember. No position when the map didn't know the name.
+CREATE TABLE IF NOT EXISTS places (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    area TEXT,
+    lat DOUBLE PRECISION,
+    lon DOUBLE PRECISION,
+    osm_ref TEXT,
+    list_name TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    mood TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (user_id, osm_ref)
 );
 
 -- Sign in with Google: which Google identity belongs to which account.
@@ -1440,6 +1456,41 @@ async def take_pending(user_id: UUID) -> Optional[str]:
             """,
             user_id, PENDING_MINUTES,
         )
+
+
+# --- places ---
+
+async def add_place(user_id: UUID, place: dict) -> PlaceOut:
+    """Saving the same map place again updates it instead of adding a second pin."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            INSERT INTO places (user_id, name, area, lat, lon, osm_ref, list_name, note, mood)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            ON CONFLICT (user_id, osm_ref) DO UPDATE
+               SET list_name = EXCLUDED.list_name, note = EXCLUDED.note, mood = EXCLUDED.mood
+            RETURNING *
+            """,
+            user_id, place["name"], place["area"], place["lat"], place["lon"], place["osm_ref"],
+            place["list_name"], place["note"], place["mood"],
+        )
+    return PlaceOut.model_validate(dict(row))
+
+
+async def fetch_places(user_id: UUID) -> list[PlaceOut]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("SELECT * FROM places WHERE user_id = $1 ORDER BY created_at DESC", user_id)
+    return [PlaceOut.model_validate(dict(r)) for r in rows]
+
+
+async def delete_place(user_id: UUID, place_id: UUID) -> bool:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetchval(
+            "DELETE FROM places WHERE user_id = $1 AND id = $2 RETURNING TRUE", user_id, place_id
+        ) is True
 
 
 # --- Google ---

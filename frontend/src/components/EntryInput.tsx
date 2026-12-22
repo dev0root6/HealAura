@@ -107,7 +107,7 @@ export default function EntryInput({ mode, onSubmitted }: EntryInputProps) {
           </p>
           {!action && (
             <p className="muted small live-hints">
-              Try “Remind me about my interview tomorrow at 10”, “What's coming up?” or “How was my week?”
+              Try “Remind me about my interview tomorrow at 10”, “Save Marina Beach as a best place” or “How was my week?”
             </p>
           )}
         </div>

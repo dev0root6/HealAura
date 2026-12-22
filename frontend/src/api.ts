@@ -177,10 +177,33 @@ export interface LiveAction {
   calendar: CalendarResult | null
   items: { title: string; when: string }[]
   counts: { good: number; hard: number; other: number } | null
+  /** Set when this is about a place, not a reminder. */
+  place: { area: string | null; list_name: string; on_map: boolean } | null
 }
 
 export interface LiveResponse extends AudioEntryResponse {
   action: LiveAction | null
+}
+
+export interface Place {
+  id: string
+  name: string
+  area: string | null
+  /** Null when the map didn't know the name. */
+  lat: number | null
+  lon: number | null
+  list_name: string
+  note: string
+  mood: string | null
+  created_at: string
+}
+
+export async function getPlaces(): Promise<Place[]> {
+  return request<Place[]>(`${BASE}/entries/places`)
+}
+
+export async function deletePlace(id: string): Promise<void> {
+  await request(`${BASE}/entries/places/${id}`, { method: 'DELETE' })
 }
 
 /** One hands-free turn. HealAura may also do something: see `action`. */

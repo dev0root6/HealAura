@@ -54,6 +54,9 @@ Events you mention ("interview tomorrow at 10") are emailed 1 hour before, or at
 - **Know my week**: a separate permission that lets HealAura read the next 7 days of the main calendar. Event names are sent to the AI that writes the replies.
 - **Drive**: saves the whole diary as one Google Doc, on request or automatically every day, week or month. HealAura can only see files it made.
 
+### My places
+Ask in Live talk ("I went to Marina Beach and loved it, save it as a best place"). HealAura finds it on the map, reads back the name and city, and saves it after a yes, with your words and mood. **My places** shows every pin on OpenStreetMap and the chosen place on Google Maps. Only the place name and city are sent to the map search (Nominatim, with Photon as backup). Google has no way for apps to add to someone's saved places in Google Maps, so each place links there instead.
+
 ### Accounts & Profiles
 Self-registration with email verification (6-digit code). Profile: preferred name, language (12 options including Tanglish/Hinglish), interests, and a verified email.
 
@@ -126,6 +129,8 @@ cp .env.example .env
 | `ELEVENLABS_API_KEY` | no | Backup for speech when Sarvam fails |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | for Google | OAuth client, see [Google setup](#google-setup) |
 | `APP_URL` | no | Address people open, used for Google's return link (default `http://localhost:5173`, or the production domain on Vercel) |
+| `PLACE_HOME_COUNTRY` | no | Country searched first when no city is given (default `in`) |
+| `PLACE_SEARCH_USER_AGENT` | no | Name this app gives the map search |
 | `GROQ_CHAT_MODEL` | no | Companion model (default `openai/gpt-oss-20b`) |
 | `COMMUNITY_COMPANIONS` | no | `0` disables companions (default on) |
 | `CONFIDENCE_SAMPLES` | no | Extra classification samples per entry (default `2`; `0` disables) |
@@ -210,6 +215,8 @@ Interactive docs at `http://127.0.0.1:8000/docs` while the backend runs. All end
 | `GET` | `/entries/voices` | Available voices |
 | `POST` | `/entries/live` | One Live talk turn, may act on a request |
 | `POST` | `/entries/live/answer` | Save or cancel the waiting reminder |
+| `GET` | `/entries/places` | Saved places |
+| `DELETE` | `/entries/places/{id}` | Remove a place |
 | `GET` | `/events` | List reminders |
 | `PUT` / `DELETE` | `/events/{id}` | Edit / remove a reminder (and its calendar copy) |
 | `POST` | `/auth/google/start` | Link to Google for sign-in or one permission |

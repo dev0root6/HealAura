@@ -115,6 +115,18 @@ class AudioEntryResponse(EntryResponse):
     transcript: str
 
 
+class PlaceOut(BaseModel):
+    id: UUID
+    name: str
+    area: Optional[str]
+    lat: Optional[float]
+    lon: Optional[float]
+    list_name: str
+    note: str
+    mood: Optional[str]
+    created_at: datetime
+
+
 class LiveAction(BaseModel):
     """What a live-talk turn did, for the card on screen."""
 
@@ -126,6 +138,8 @@ class LiveAction(BaseModel):
     calendar: Optional[Literal["added", "off", "failed"]] = None
     items: list[dict] = []
     counts: Optional[dict[str, int]] = None
+    # Set when this is about a place, not a reminder: {area, list_name, on_map}
+    place: Optional[dict] = None
 
 
 class LiveResponse(AudioEntryResponse):

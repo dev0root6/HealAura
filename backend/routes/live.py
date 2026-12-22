@@ -18,6 +18,7 @@ import auth
 import db
 import google_client
 import live_agent
+import place_finder
 import safety
 import scheduler
 import trends
@@ -59,7 +60,7 @@ async def live_turn(
     stored = await db.get_pending(user.id)
     pending = json.loads(stored) if stored else None
     answer = live_agent.yes_or_no(text) if pending else None
-    if answer is not None and (pending["date"] or not answer):
+    if answer is not None and (not answer or _complete(pending)):
         return await _answer(user, answer, lang, text)
 
     # Work out the reply at the same time, so ordinary conversation isn't slower.
@@ -74,6 +75,9 @@ async def live_turn(
             return await _propose(user, decision, pending, lang, text, detected, await thinking)
         if decision.action == "add_reminder":
             return await _propose(user, decision, pending, lang, text, detected)
+        if decision.action == "save_place":
+            thought = await thinking if decision.shared_more else None
+            return await _propose_place(user, decision, pending, lang, text, detected, thought)
         if decision.action in ("confirm", "cancel"):
             return await _answer(user, decision.action == "confirm", lang, text)
         if pending:
@@ -97,6 +101,11 @@ async def answer_with_button(payload: AnswerIn, user: UserOut = Depends(auth.get
     return await _answer(user, payload.save, lang, None)
 
 
+def _complete(pending: dict) -> bool:
+    """Whether a yes is enough to save it."""
+    return bool(pending["name"] if pending.get("kind") == "place" else pending["date"])
+
+
 async def _respond(
     user: UserOut, lang: str, text: Optional[str], reply: str, action: LiveAction, *, entries=(), message_id=None
 ) -> LiveResponse:
@@ -113,7 +122,7 @@ async def _propose(
     detected: Optional[str], thought=None,
 ) -> LiveResponse:
     """Read the reminder back and wait for a yes."""
-    before = pending or {}
+    before = pending if pending and pending.get("kind") != "place" else {}
     title = decision.title or before.get("title") or "Reminder"
     day = decision.day or (date.fromisoformat(before["date"]) if before.get("date") else None)
     at = decision.at or (time.fromisoformat(before["time"]) if before.get("time") else None)
@@ -142,20 +151,75 @@ async def _propose(
         await db.take_pending(user.id)
         return LiveResponse(entries=done.entries, reply=done.reply, transcript=text)
     asked = await _respond(user, lang, text, question, action, entries=done.entries, message_id=done.reply.id)
-    spoken = asked.reply.model_copy(update={
-        "id": done.reply.id, "content": f"{done.reply.content} {question}",
-        "needs_support": done.reply.needs_support, "kind": "entry",
-    })
-    return asked.model_copy(update={"reply": spoken})
+    return _joined(asked, done.reply, question)
+
+
+def _joined(asked: LiveResponse, said, question: str) -> LiveResponse:
+    """One spoken reply: the answer to their day, then the question."""
+    first = said.content.rstrip()
+    if first[-1:].isalnum():
+        first += "."  # so the voice pauses before the question
+    return asked.model_copy(update={"reply": asked.reply.model_copy(update={
+        "id": said.id, "content": f"{first} {question}",
+        "needs_support": said.needs_support, "kind": "entry",
+    })})
+
+
+def _place_card(place: dict) -> dict:
+    return {"area": place["area"], "list_name": place["list_name"], "on_map": place["lat"] is not None}
+
+
+async def _propose_place(
+    user: UserOut, decision: Decision, pending: Optional[dict], lang: str, text: str,
+    detected: Optional[str], thought=None,
+) -> LiveResponse:
+    """Find the place on the map, read it back with its city and wait for a yes."""
+    before = pending if pending and pending.get("kind") == "place" else {}
+    name = decision.place or before.get("name")
+    found = await place_finder.find(name, decision.area) if name else None
+    place = {
+        "kind": "place", "lang": lang, "name": name, "area": decision.area,
+        "lat": None, "lon": None, "osm_ref": None, **(found or {}),
+        "list_name": decision.list_name or before.get("list_name") or "Best places",
+        # Their first words about it, not a later "no, the one in Goa".
+        "note": before.get("note") or text[:500], "mood": before.get("mood"),
+    }
+    if not name:
+        question = say("place_name", lang)
+    elif found:
+        question = say("place_ask", lang, title=place["name"], where=place["area"] or "", list=place["list_name"])
+    else:
+        question = say("place_missing", lang, title=name)
+
+    done = None
+    if thought is not None:  # they also told us about the visit: that belongs in the journal
+        done = await finish_entry(user, text, thought, language_code=detected, events=False)
+        if done.reply.crisis:
+            await db.take_pending(user.id)
+            return LiveResponse(entries=done.entries, reply=done.reply, transcript=text)
+        felt = [e.sentiment for e in done.entries if e.sentiment != "neutral"]
+        place["mood"] = felt[0] if felt else place["mood"]
+    await db.set_pending(user.id, json.dumps(place, ensure_ascii=False))
+    action = LiveAction(kind="confirm" if name else "ask", title=name and place["name"], place=_place_card(place))
+    if done is None:
+        return await _respond(user, lang, text, question, action)
+    asked = await _respond(user, lang, text, question, action, entries=done.entries, message_id=done.reply.id)
+    return _joined(asked, done.reply, question)
 
 
 async def _answer(user: UserOut, yes: bool, lang: str, text: Optional[str]) -> LiveResponse:
     stored = await db.take_pending(user.id)
     pending = json.loads(stored) if stored else None
-    if not pending or (yes and not pending["date"]):
+    if not pending or (yes and not _complete(pending)):
         return await _respond(user, lang, text, say("expired", lang), LiveAction(kind="cancelled"))
     if not yes:
-        return await _respond(user, lang, text, say("cancelled", lang), LiveAction(kind="cancelled", title=pending["title"]))
+        return await _respond(user, lang, text, say("cancelled", lang), LiveAction(kind="cancelled"))
+    if pending.get("kind") == "place":
+        place = await db.add_place(user.id, pending)
+        return await _respond(
+            user, lang, text, say("place_saved", lang, title=place.name, list=place.list_name),
+            LiveAction(kind="saved", title=place.name, place=_place_card(pending)),
+        )
     day = date.fromisoformat(pending["date"])
     at = time.fromisoformat(pending["time"]) if pending["time"] else None
     entry = await db.add_reminder(user.id, pending["title"], day, at, None)

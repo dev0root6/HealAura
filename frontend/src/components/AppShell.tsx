@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {
   BookHeart,
   ChartSpline,
   Heart,
   HeartHandshake,
   LogOut,
+  MapPin,
   UserRound,
   MessageCircleHeart,
   Users,
@@ -27,7 +28,10 @@ import { useVoiceReply } from '../hooks/useVoiceReply'
 import Logo from './Logo'
 import { googleNotice } from '../google'
 
-type Tab = 'ai' | 'day' | 'trends' | 'community' | 'counsellors' | 'friends'
+// Loaded when opened: the map library is only needed there.
+const Places = lazy(() => import('./Places'))
+
+type Tab = 'ai' | 'day' | 'places' | 'trends' | 'community' | 'counsellors' | 'friends'
 
 const MODE_KEY = 'healaura:chat-mode'
 
@@ -61,6 +65,7 @@ export default function AppShell({ user, onLogout, onUserChange, googleResult }:
   const tabs: { id: Tab; label: string; icon: LucideIcon }[] = [
     { id: 'ai', label: 'Talk with AI', icon: MessageCircleHeart },
     { id: 'day', label: 'Daily life', icon: BookHeart },
+    { id: 'places', label: 'My places', icon: MapPin },
     { id: 'trends', label: 'My trends', icon: ChartSpline },
     { id: 'community', label: 'Community', icon: Users },
     { id: 'counsellors', label: 'Counsellors', icon: HeartHandshake },
@@ -336,6 +341,11 @@ export default function AppShell({ user, onLogout, onUserChange, googleResult }:
           </>
         )}
         {tab === 'day' && <DailyLife onWrite={() => setTab('ai')} />}
+        {tab === 'places' && (
+          <Suspense fallback={<p className="muted">Loading…</p>}>
+            <Places />
+          </Suspense>
+        )}
         {tab === 'trends' && <Trends />}
         {tab === 'community' && <Community />}
         {tab === 'counsellors' && <Counsellors />}

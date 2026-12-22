@@ -73,6 +73,7 @@ from routes.friends import router as friends_router  # noqa: E402
 from routes.google import router as google_router  # noqa: E402
 from routes.jobs import router as jobs_router  # noqa: E402
 from routes.live import router as live_router  # noqa: E402
+from routes.places import router as places_router  # noqa: E402
 from routes.support import router as support_router  # noqa: E402
 
 app.include_router(auth_router)
@@ -84,3 +85,4 @@ app.include_router(friends_router)
 app.include_router(jobs_router)
 app.include_router(google_router)
 app.include_router(live_router)
+app.include_router(places_router)
