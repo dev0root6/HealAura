@@ -1,3 +1,5 @@
+import runtime  # first: sets the timezone on Vercel
+
 import asyncio
 import logging
 from contextlib import asynccontextmanager
@@ -31,10 +33,12 @@ async def lifespan(_app: FastAPI):
         await db.init_db()
     except Exception:
         logger.exception("Database init failed")
-    background = [
-        asyncio.create_task(_purge_community_forever()),
-        asyncio.create_task(scheduler.run_forever()),  # event reminder emails
-    ]
+    background = []
+    if not runtime.ON_VERCEL:  # there, routes/jobs.py runs these on a schedule
+        background = [
+            asyncio.create_task(_purge_community_forever()),
+            asyncio.create_task(scheduler.run_forever()),  # event reminder emails
+        ]
     yield
     for task in background:
         task.cancel()
@@ -60,6 +64,7 @@ from routes.community import router as community_router  # noqa: E402
 from routes.entries import router as entries_router  # noqa: E402
 from routes.events import router as events_router  # noqa: E402
 from routes.friends import router as friends_router  # noqa: E402
+from routes.jobs import router as jobs_router  # noqa: E402
 from routes.support import router as support_router  # noqa: E402
 
 app.include_router(auth_router)
@@ -68,3 +73,4 @@ app.include_router(events_router)
 app.include_router(support_router)
 app.include_router(community_router)
 app.include_router(friends_router)
+app.include_router(jobs_router)

@@ -145,6 +145,24 @@ npm run dev
 
 Open **http://localhost:5173**. The Vite dev server proxies API requests to the backend. Run the API as a single worker (the live community room is in-process).
 
+## Deploy on Vercel
+
+Frontend and API deploy together as one project (`vercel.json`, using Vercel Services).
+
+1. `npx vercel login`, then `npx vercel link` in the repo root.
+2. Add these environment variables for Production: `NEON_DATABASE_URL`, `SARVAM_API_KEY`, `GROQ_API_KEY`,
+   `SMTP_USER`, `SMTP_PASSWORD`, and `CRON_SECRET` (a random string of 16+ characters). Don't set `NEON_FORCE_IPV4`.
+3. `npx vercel deploy --prod`
+
+What differs from running locally:
+
+- Event reminders and the 24-hour community clean-up run from a schedule (`/jobs/run`) every 15 minutes instead of
+  in-process loops, so a "1 hour before" email can arrive about 30 to 60 minutes before the event.
+- The API runs as several instances. Live community events travel between them through Postgres `LISTEN/NOTIFY`,
+  which uses Neon's direct (non-pooled) host.
+- Vercel limits uploads to 4.5 MB, so photos are shrunk in the browser and recordings use a speech bitrate.
+- API dependencies for Vercel are in `backend/pyproject.toml`; keep them in step with `requirements.txt`.
+
 ## API
 
 Interactive docs at `http://127.0.0.1:8000/docs` while the backend runs. All endpoints except `/health`, `/auth/login`, and `/auth/register/*` require `Authorization: Bearer <token>`.

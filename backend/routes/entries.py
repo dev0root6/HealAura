@@ -1,4 +1,5 @@
 import asyncio
+import io
 import logging
 
 from datetime import date
@@ -6,7 +7,8 @@ from typing import Literal, Optional
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import StreamingResponse
 
 import agent
 import auth
@@ -236,7 +238,7 @@ async def list_voices(_user: UserOut = Depends(auth.get_current_user)) -> list[d
 @router.post("/speech")
 async def speak(
     payload: SpeechRequest, _user: UserOut = Depends(auth.get_current_user)
-) -> Response:
+) -> StreamingResponse:
     """Render text as speech. Returns raw audio for the browser to play."""
     text = payload.text.strip()
     if not text:
@@ -248,4 +250,7 @@ async def speak(
     except RuntimeError as exc:
         logger.warning("Speech synthesis failed: %s", exc)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return Response(content=audio, media_type="audio/wav")
+    # Streamed because Vercel caps ordinary responses at 4.5 MB, about 90 s of WAV.
+    buffer = io.BytesIO(audio)
+    chunks = iter(lambda: buffer.read(256 * 1024), b"")
+    return StreamingResponse(chunks, media_type="audio/wav")

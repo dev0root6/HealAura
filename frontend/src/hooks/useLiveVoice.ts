@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { SPEECH_BITRATE } from './useRecorder'
 
 /** MIME types MediaRecorder might give us, best first. Sarvam accepts all of them. */
 const PREFERRED_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']
@@ -47,7 +48,7 @@ export function useLiveVoice({ onUtterance }: Options) {
   const startRecorder = useCallback(() => {
     const stream = streamRef.current
     if (!stream) return
-    const rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+    const rec = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: SPEECH_BITRATE })
     chunksRef.current = []
     rec.ondataavailable = (e) => {
       if (e.data.size > 0) chunksRef.current.push(e.data)

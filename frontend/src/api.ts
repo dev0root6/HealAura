@@ -257,6 +257,27 @@ export async function completeRegistration(
   return res
 }
 
+// --- forgot password: email code -> new password ---
+export async function requestPasswordReset(
+  email: string,
+): Promise<{ delivery: 'email' | 'log'; expires_in_minutes: number }> {
+  return request(`${BASE}/auth/password/forgot`, { method: 'POST', body: JSON.stringify({ email }) })
+}
+
+/** Signs in on success; every other device is signed out. */
+export async function resetPassword(
+  email: string,
+  code: string,
+  password: string,
+): Promise<{ token: string; user: User }> {
+  const res = await request<{ token: string; user: User }>(`${BASE}/auth/password/reset`, {
+    method: 'POST',
+    body: JSON.stringify({ email, code, password }),
+  })
+  setToken(res.token)
+  return res
+}
+
 export async function logout(): Promise<void> {
   try {
     await request(`${BASE}/auth/logout`, { method: 'POST' })
@@ -374,19 +395,50 @@ export async function postChannelMessage(
   content: string,
   imageId: string | null = null,
 ): Promise<CommunityMessage> {
-  return request<CommunityMessage>(`${BASE}/community/channels/${channelId}/messages`, {
+  const posted = await request<CommunityMessage>(`${BASE}/community/channels/${channelId}/messages`, {
     method: 'POST',
     body: JSON.stringify({ content, image_id: imageId }),
   })
+  // Lets HealAura consider a reply, which arrives over the live socket. The server works on it
+  // while this request is open; keepalive lets it go out even if the tab is closing.
+  void fetch(`${BASE}/community/messages/${posted.id}/ai-reply`, {
+    method: 'POST',
+    headers: authHeaders(),
+    keepalive: true,
+  }).catch(() => {})
+  return posted
 }
 
 export function communityImageUrl(imageId: string): string {
   return `${BASE}/community/images/${imageId}`
 }
 
+const MAX_IMAGE_SIDE = 1600 // the server shrinks to this anyway
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024 // Vercel rejects request bodies over 4.5 MB
+
+/** Shrink big photos before upload. Falls back to the original if the browser can't decode it. */
+async function shrinkImage(file: File): Promise<Blob> {
+  if (file.size <= 1024 * 1024) return file
+  try {
+    const bitmap = await createImageBitmap(file)
+    const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(bitmap.width, bitmap.height))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+    canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    bitmap.close()
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.9))
+    return blob && blob.size < file.size ? blob : file
+  } catch {
+    return file
+  }
+}
+
 export async function uploadCommunityImage(file: File): Promise<{ id: string }> {
+  const image = await shrinkImage(file)
+  if (image.size > MAX_UPLOAD_BYTES) throw new Error('That image is too large to share. Try a smaller one.')
   const form = new FormData()
-  form.append('file', file)
+  form.append('file', image, file.name)
   const resp = await fetch(`${BASE}/community/images`, { method: 'POST', headers: authHeaders(), body: form })
   if (!resp.ok) {
     let detail = `HTTP ${resp.status}`

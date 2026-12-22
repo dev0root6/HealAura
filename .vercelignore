@@ -1,0 +1,10 @@
+.env
+.env.*
+.venv
+**/node_modules
+**/dist
+**/__pycache__
+*.zip
+*.xlsx
+HealAura_Screenshots
+research_paper

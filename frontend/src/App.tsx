@@ -4,10 +4,11 @@ import type { User } from './api'
 import BootScreen from './components/BootScreen'
 import Landing from './components/Landing'
 import Login from './components/Login'
+import ForgotPassword from './components/ForgotPassword'
 import Signup from './components/Signup'
 import AppShell from './components/AppShell'
 
-type View = 'landing' | 'login' | 'signup' | 'app'
+type View = 'landing' | 'login' | 'signup' | 'forgot' | 'app'
 
 // Read once per page load (not per render, and not twice under StrictMode):
 // the full loading screen plays on the first visit of a browser session.
@@ -79,8 +80,11 @@ export default function App() {
         onLoggedIn={handleLoggedIn}
         onBack={() => setView('landing')}
         onSignUp={() => setView('signup')}
+        onForgot={() => setView('forgot')}
       />
     )
+  } else if (view === 'forgot') {
+    content = <ForgotPassword onReset={handleLoggedIn} onBack={() => setView('login')} />
   } else if (view === 'signup') {
     content = (
       <Signup

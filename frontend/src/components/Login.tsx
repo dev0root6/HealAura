@@ -9,9 +9,10 @@ interface LoginProps {
   onLoggedIn: (user: User) => void
   onBack: () => void
   onSignUp: () => void
+  onForgot: () => void
 }
 
-export default function Login({ onLoggedIn, onBack, onSignUp }: LoginProps) {
+export default function Login({ onLoggedIn, onBack, onSignUp, onForgot }: LoginProps) {
   const [identity, setIdentity] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
@@ -66,6 +67,9 @@ export default function Login({ onLoggedIn, onBack, onSignUp }: LoginProps) {
           </label>
           <button type="submit" className="primary" disabled={busy}>
             {busy ? 'Signing in…' : 'Sign in'}
+          </button>
+          <button type="button" className="link center" onClick={onForgot}>
+            Forgot password?
           </button>
         </form>
         {error && <p className="error">{error}</p>}

@@ -150,6 +150,12 @@ class RegisterCompleteRequest(BaseModel):
     password: str = Field(min_length=8, max_length=200)
 
 
+class PasswordResetRequest(RegisterVerifyRequest):
+    """Email and emailed code, plus the new password."""
+
+    password: str = Field(min_length=8, max_length=200)
+
+
 # Languages a person can choose; codes are stored on the account.
 LANGUAGES = {
     "en": "English",

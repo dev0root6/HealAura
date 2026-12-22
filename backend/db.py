@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import os
 import socket
@@ -112,9 +113,23 @@ CREATE TABLE IF NOT EXISTS email_verifications (
     signup_token_expires_at TIMESTAMPTZ
 );
 
+-- One pending "forgot password" code per account. Separate from sign-up codes,
+-- so a code sent for one purpose can never be used for the other.
+CREATE TABLE IF NOT EXISTS password_resets (
+    user_id UUID PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    attempts SMALLINT NOT NULL DEFAULT 0,
+    expires_at TIMESTAMPTZ NOT NULL,
+    sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    day_started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    sent_today SMALLINT NOT NULL DEFAULT 1
+);
+
 -- Community companions: AI-written replies, shown with an AI label.
 ALTER TABLE community_messages ADD COLUMN IF NOT EXISTS is_bot BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE community_messages ADD COLUMN IF NOT EXISTS reply_to UUID REFERENCES community_messages (id) ON DELETE SET NULL;
+-- When HealAura decided whether to reply to a post (once per post).
+ALTER TABLE community_messages ADD COLUMN IF NOT EXISTS ai_considered_at TIMESTAMPTZ;
 
 -- When the email reminder for an event went out (once per event).
 ALTER TABLE entries ADD COLUMN IF NOT EXISTS reminder_sent_at TIMESTAMPTZ;
@@ -196,23 +211,42 @@ CREATE TABLE IF NOT EXISTS community_images (
 ALTER TABLE community_messages ADD COLUMN IF NOT EXISTS image_id UUID REFERENCES community_images (id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS entries_user_idx ON entries (user_id);
 CREATE INDEX IF NOT EXISTS messages_user_idx ON messages (user_id);
+
+-- Open community sockets across all API instances. Rows not refreshed recently
+-- belong to an instance that went away (see PRESENCE_TTL_SECONDS).
+CREATE TABLE IF NOT EXISTS community_presence (
+    conn_id UUID PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    handle TEXT NOT NULL,
+    channel_id TEXT,
+    seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 """
+# Lets every start after the first skip the DDL above (Vercel starts instances often).
+_SCHEMA_HASH = hashlib.sha256(SCHEMA_SQL.encode()).hexdigest()
+_SCHEMA_LOCK = 4825001
+
+PRESENCE_TTL_SECONDS = 60
 
 
-def _connect_url() -> str:
-    """DATABASE_URL, pinned to the host's IPv4 address when NEON_FORCE_IPV4 is set.
+def _connect_url(direct: bool = False) -> str:
+    """DATABASE_URL, optionally bypassing Neon's pooler, and pinned to the host's IPv4 address when NEON_FORCE_IPV4 is set.
 
     Some networks hand out an IPv6 route that doesn't actually carry traffic, so
     connecting by hostname hangs. Connecting by IP drops TLS SNI, which Neon uses
     to pick the endpoint, so the endpoint id is passed as a connection option.
     """
+    url = DATABASE_URL
+    if direct:
+        host = urlsplit(url).hostname
+        url = url.replace(host, host.replace("-pooler", "", 1), 1)
     if os.getenv("NEON_FORCE_IPV4", "").lower() not in ("1", "true", "yes"):
-        return DATABASE_URL
-    host = urlsplit(DATABASE_URL).hostname
+        return url
+    host = urlsplit(url).hostname
     ip = socket.getaddrinfo(host, 5432, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
     endpoint = host.split(".")[0].removesuffix("-pooler")
-    sep = "&" if "?" in DATABASE_URL else "?"
-    return DATABASE_URL.replace(host, ip, 1) + f"{sep}options=endpoint%3D{endpoint}"
+    sep = "&" if "?" in url else "?"
+    return url.replace(host, ip, 1) + f"{sep}options=endpoint%3D{endpoint}"
 
 
 async def get_pool() -> asyncpg.Pool:
@@ -234,7 +268,14 @@ async def init_db() -> None:
     """Create the connection pool and ensure tables. Accounts come from sign-up."""
     pool = await get_pool()
     async with pool.acquire() as conn:
-        await conn.execute(SCHEMA_SQL)
+        async with conn.transaction():
+            # One instance at a time; the lock is released at commit.
+            await conn.execute(f"SELECT pg_advisory_xact_lock({_SCHEMA_LOCK})")
+            await conn.execute("CREATE TABLE IF NOT EXISTS schema_state (hash TEXT NOT NULL)")
+            if await conn.fetchval("SELECT hash FROM schema_state") != _SCHEMA_HASH:
+                await conn.execute(SCHEMA_SQL)
+                await conn.execute("DELETE FROM schema_state")
+                await conn.execute("INSERT INTO schema_state (hash) VALUES ($1)", _SCHEMA_HASH)
     logger.info("Database ready")
 
 
@@ -550,6 +591,79 @@ async def delete_verification(email: str) -> None:
         await conn.execute("DELETE FROM email_verifications WHERE email = $1", email)
 
 
+# --- forgot password ---
+
+async def start_password_reset(
+    user_id: UUID, code_hash: str, ttl_minutes: int, resend_seconds: int, max_per_day: int
+) -> bool:
+    """Store a fresh code. False (keeping the old one) if one was just sent or too many were today."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return bool(
+            await conn.fetchval(
+                """
+                INSERT INTO password_resets AS r (user_id, code_hash, expires_at)
+                VALUES ($1, $2, now() + make_interval(mins => $3))
+                ON CONFLICT (user_id) DO UPDATE
+                   SET code_hash = EXCLUDED.code_hash, attempts = 0,
+                       expires_at = EXCLUDED.expires_at, sent_at = now(),
+                       day_started_at = CASE WHEN r.day_started_at < now() - interval '1 day'
+                                             THEN now() ELSE r.day_started_at END,
+                       sent_today = CASE WHEN r.day_started_at < now() - interval '1 day'
+                                         THEN 1 ELSE r.sent_today + 1 END
+                 WHERE r.sent_at <= now() - make_interval(secs => $4)
+                   AND (r.sent_today < $5 OR r.day_started_at < now() - interval '1 day')
+                RETURNING TRUE
+                """,
+                user_id, code_hash, ttl_minutes, resend_seconds, max_per_day,
+            )
+        )
+
+
+async def allow_reset_resend(user_id: UUID) -> None:
+    """The email failed: drop the code and let the person ask again right away."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE password_resets SET expires_at = now(), sent_at = '-infinity' WHERE user_id = $1", user_id
+        )
+
+
+async def use_reset_attempt(user_id: UUID, max_attempts: int) -> Optional[str]:
+    """Spend one guess and return the code hash to compare, or None if expired or out of guesses."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetchval(
+            """
+            UPDATE password_resets SET attempts = attempts + 1
+             WHERE user_id = $1 AND expires_at > now() AND attempts < $2
+            RETURNING code_hash
+            """,
+            user_id, max_attempts,
+        )
+
+
+async def finish_password_reset(user_id: UUID, code_hash: str, password_hash: str) -> bool:
+    """Use up the code, change the password and sign out every device. False if the code was already used."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            # Expire rather than delete, so the daily limit keeps counting.
+            used = await conn.fetchval(
+                """
+                UPDATE password_resets SET expires_at = now()
+                 WHERE user_id = $1 AND code_hash = $2 AND expires_at > now()
+                RETURNING TRUE
+                """,
+                user_id, code_hash,
+            )
+            if not used:
+                return False
+            await conn.execute("UPDATE users SET password_hash = $2 WHERE id = $1", user_id, password_hash)
+            await conn.execute("DELETE FROM sessions WHERE user_id = $1", user_id)
+    return True
+
+
 async def fetch_user_by_token(token: str) -> Optional[UserOut]:
     pool = await get_pool()
     async with pool.acquire() as conn:
@@ -839,6 +953,96 @@ async def recent_human_handles(channel_id: UUID, minutes: int) -> set[str]:
     return {r["handle"] for r in rows}
 
 
+async def get_community_message(message_id: UUID) -> Optional[CommunityMessageOut]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT * FROM community_messages WHERE id = $1", message_id)
+    return CommunityMessageOut.model_validate(dict(row)) if row else None
+
+
+async def claim_ai_reply(message_id: UUID) -> bool:
+    """True the first time it's called for a post, so HealAura never answers one twice."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return bool(
+            await conn.fetchval(
+                "UPDATE community_messages SET ai_considered_at = now() WHERE id = $1 AND ai_considered_at IS NULL RETURNING TRUE",
+                message_id,
+            )
+        )
+
+
+async def bot_replies_since(seconds: int) -> int:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetchval(
+            "SELECT COUNT(*) FROM community_messages WHERE is_bot AND created_at > now() - make_interval(secs => $1)",
+            seconds,
+        )
+
+
+# --- live community across instances ---
+
+async def listen_connection() -> asyncpg.Connection:
+    """A dedicated connection for LISTEN, which Neon's pooled endpoint doesn't support."""
+    return await asyncpg.connect(_connect_url(direct=True), statement_cache_size=0, timeout=15)
+
+
+async def notify(channel: str, payload: str) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute("SELECT pg_notify($1, $2)", channel, payload)
+
+
+async def presence_set(conn_id: UUID, user_id: UUID, handle: str, channel_id: Optional[str]) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO community_presence (conn_id, user_id, handle, channel_id) VALUES ($1, $2, $3, $4)
+            ON CONFLICT (conn_id) DO UPDATE
+               SET handle = EXCLUDED.handle, channel_id = EXCLUDED.channel_id, seen_at = now()
+            """,
+            conn_id, user_id, handle, channel_id,
+        )
+
+
+async def presence_rename(user_id: UUID, handle: str) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE community_presence SET handle = $2 WHERE user_id = $1", user_id, handle)
+
+
+async def presence_remove(conn_id: UUID) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM community_presence WHERE conn_id = $1", conn_id)
+
+
+async def presence_refresh(conn_ids: list[UUID]) -> None:
+    """Keep these sockets' rows alive and drop rows left behind by dead instances."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE community_presence SET seen_at = now() WHERE conn_id = ANY($1::uuid[])", conn_ids
+        )
+        await conn.execute(
+            "DELETE FROM community_presence WHERE seen_at <= now() - make_interval(secs => $1)",
+            PRESENCE_TTL_SECONDS,
+        )
+
+
+async def presence_list() -> list[tuple[str, Optional[str]]]:
+    """(handle, channel being viewed) for every open socket on any instance."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT handle, channel_id FROM community_presence WHERE seen_at > now() - make_interval(secs => $1)",
+            PRESENCE_TTL_SECONDS,
+        )
+    return [(r["handle"], r["channel_id"]) for r in rows]
+
+
 # --- community aliases, mentions, images, expiry ---
 
 async def get_alias(user_id: UUID) -> Optional[str]:
@@ -996,10 +1200,23 @@ async def events_due_for_reminder(start: date, end: date) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-async def mark_reminder_sent(entry_id: UUID) -> None:
+async def claim_reminder(entry_id: UUID) -> bool:
+    """Mark a reminder as sent; False if another run already did."""
     pool = await get_pool()
     async with pool.acquire() as conn:
-        await conn.execute("UPDATE entries SET reminder_sent_at = now() WHERE id = $1", entry_id)
+        return bool(
+            await conn.fetchval(
+                "UPDATE entries SET reminder_sent_at = now() WHERE id = $1 AND reminder_sent_at IS NULL RETURNING TRUE",
+                entry_id,
+            )
+        )
+
+
+async def release_reminder(entry_id: UUID) -> None:
+    """Undo claim_reminder after a failed send."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE entries SET reminder_sent_at = NULL WHERE id = $1", entry_id)
 
 
 # --- daily summaries ---

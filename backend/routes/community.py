@@ -20,6 +20,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 import auth
 import companions
 import db
+import safety
 from community_hub import AI_ALIAS, alias_problem, hub, mentions
 from models import AliasIn, ChannelIn, ChannelOut, CommunityMessageIn, CommunityMessageOut, UserOut
 
@@ -29,6 +30,7 @@ router = APIRouter(prefix="/community", tags=["community"])
 
 _AUTH_TIMEOUT_SECONDS = 10
 _TYPING_EVERY_SECONDS = 2.0
+_CRISIS_REPLY_TIMEOUT_SECONDS = 20
 _MAX_NEW_CHANNELS_PER_DAY = 3
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -161,8 +163,22 @@ async def post_message(
                 "message": posted.model_dump(mode="json"),
             },
         )
-    companions.respond_later(posted, asked=any(a.lower() == AI_ALIAS.lower() for a in tagged))
+    if safety.matches_crisis_phrase(content):
+        # Answered before we return, so it can't be lost if the person closes the app.
+        try:
+            await asyncio.wait_for(companions.respond(posted), _CRISIS_REPLY_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            logger.warning("HealAura's crisis reply timed out")
     return posted
+
+
+@router.post("/messages/{message_id}/ai-reply", status_code=204)
+async def request_ai_reply(message_id: UUID, user: UserOut = Depends(auth.get_current_user)) -> None:
+    """The app calls this after posting and ignores the result: HealAura may reply, live, in the channel."""
+    post = await db.get_community_message(message_id)
+    if post is None or post.is_bot or post.handle != await db.get_alias(user.id):
+        raise HTTPException(status_code=404, detail="Message not found")
+    await companions.respond(post)
 
 
 # --- images (auto-deleted after 24 hours) ---

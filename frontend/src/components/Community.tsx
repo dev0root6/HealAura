@@ -259,6 +259,14 @@ export default function Community() {
     loadMessages(active)
   }, [active, loadMessages])
 
+  // Coming back live (Vercel ends sockets every few minutes): fetch anything missed meanwhile.
+  const wasLive = useRef(false)
+  useEffect(() => {
+    if (live.status !== 'live') return
+    if (wasLive.current && activeRef.current) loadMessages(activeRef.current)
+    wasLive.current = true
+  }, [live.status, loadMessages])
+
   // If the live socket is down, fall back to polling the open channel.
   useEffect(() => {
     if (!active || live.status === 'live') return

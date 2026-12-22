@@ -1,0 +1,25 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "frontend": {
+      "root": "frontend/",
+      "framework": "vite",
+      "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+    },
+    "backend": {
+      "root": "backend/",
+      "entrypoint": "main:app",
+      "functions": { "main.py": { "maxDuration": 300, "regions": ["cle1"] } }
+    }
+  },
+  "schedules": {
+    "jobs": { "schedule": "*/15 * * * *", "path": "/jobs/run", "requestMethod": "POST" }
+  },
+  "rewrites": [
+    {
+      "source": "/:area(entries|events|health|counsellors|community|auth|friends|jobs)/:path*",
+      "destination": { "service": "backend" }
+    },
+    { "source": "/(.*)", "destination": { "service": "frontend" } }
+  ]
+}
