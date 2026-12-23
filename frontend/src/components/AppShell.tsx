@@ -1,9 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {
+  Bell,
   BookHeart,
   ChartSpline,
   Heart,
   HeartHandshake,
+  LayoutGrid,
+  Leaf,
   LogOut,
   MapPin,
   UserRound,
@@ -13,8 +16,12 @@ import {
   VolumeX,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { getEntries, getMessages } from '../api'
+import { getEntries, getMessages, getSafetyPlan } from '../api'
 import type { ChatMode, Entry, EntryResponse, Message, User } from '../api'
+import CalmTools from './CalmTools'
+import Checkins from './Checkins'
+import ReportQueue from './ReportQueue'
+import SafetyPlan from './SafetyPlan'
 import Conversation from './Conversation'
 import Trends from './Trends'
 import DailyLife from './DailyLife'
@@ -24,14 +31,24 @@ import ReminderList from './ReminderList'
 import Friends from './Friends'
 import Counsellors from './Counsellors'
 import Community from './Community'
+import AccountSheet from './AccountSheet'
+import Sheet from './Sheet'
+import VoiceSelect from './VoiceSelect'
+import { useBack } from '../hooks/useBack'
+import { useKeyboardOpen, usePhone } from '../hooks/usePhone'
 import { useVoiceReply } from '../hooks/useVoiceReply'
 import Logo from './Logo'
+import ThemeToggle from './ThemeToggle'
 import { googleNotice } from '../google'
+import { keepPlan } from '../offlinePlan'
 
 // Loaded when opened: the map library is only needed there.
 const Places = lazy(() => import('./Places'))
 
-type Tab = 'ai' | 'day' | 'places' | 'trends' | 'community' | 'counsellors' | 'friends'
+type Tab = 'ai' | 'day' | 'places' | 'trends' | 'calm' | 'community' | 'counsellors' | 'friends'
+
+/** The phone's bottom bar; the other screens are under More. */
+const BAR: Partial<Record<Tab, string>> = { ai: 'Talk', day: 'Diary', calm: 'Calm', trends: 'Trends' }
 
 const MODE_KEY = 'healaura:chat-mode'
 
@@ -67,12 +84,18 @@ export default function AppShell({ user, onLogout, onUserChange, googleResult }:
     { id: 'day', label: 'Daily life', icon: BookHeart },
     { id: 'places', label: 'My places', icon: MapPin },
     { id: 'trends', label: 'My trends', icon: ChartSpline },
+    { id: 'calm', label: 'Calm', icon: Leaf },
     { id: 'community', label: 'Community', icon: Users },
     { id: 'counsellors', label: 'Counsellors', icon: HeartHandshake },
     { id: 'friends', label: 'Close friends', icon: Heart },
   ]
 
   const [tab, setTab] = useState<Tab>('ai')
+  const phone = usePhone()
+  const keyboardOpen = useKeyboardOpen()
+  const [sheet, setSheet] = useState<'more' | 'account' | 'reminders' | null>(null)
+  // On a phone, Back returns to the chat first, and leaves the app from there.
+  useBack(phone && tab !== 'ai', () => setTab('ai'))
   const [entries, setEntries] = useState<Entry[]>([])
   const [messages, setMessages] = useState<Message[]>([])
   const [loading, setLoading] = useState(true)
@@ -86,7 +109,8 @@ export default function AppShell({ user, onLogout, onUserChange, googleResult }:
   // Fit the chat panel to the space left below it on screen, so the input is
   // always fully visible (the header and banners wrap differently per device).
   useEffect(() => {
-    if (tab !== 'ai') return
+    if (tab !== 'ai' || phone) return
+    const panel = chatPanelRef.current
     const fit = () => {
       const el = chatPanelRef.current
       if (!el) return
@@ -100,8 +124,9 @@ export default function AppShell({ user, onLogout, onUserChange, googleResult }:
     return () => {
       window.removeEventListener('resize', fit)
       ro.disconnect()
+      if (panel) panel.style.height = ''
     }
-  }, [tab, user.setup_complete])
+  }, [tab, phone, user.setup_complete])
 
   // Keep the newest message in view: on first load, on each new turn, and when
   // coming back to the chat tab.
@@ -109,6 +134,19 @@ export default function AppShell({ user, onLogout, onUserChange, googleResult }:
     const el = chatScrollRef.current
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: messages.length > 2 ? 'smooth' : 'auto' })
   }, [messages.length, tab])
+
+  // A question from HealAura takes room from the chat: keep the newest message in view then too.
+  useEffect(() => {
+    const el = chatScrollRef.current
+    if (!el) return
+    let height = el.clientHeight
+    const ro = new ResizeObserver(() => {
+      if (el.clientHeight < height) el.scrollTo({ top: el.scrollHeight })
+      height = el.clientHeight
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [tab])
   // Accounts that haven't finished setup (older accounts, or skipped) are asked once per session.
   const [profileOpen, setProfileOpen] = useState(() => !user.setup_complete && !setupSnoozed())
 
@@ -124,6 +162,8 @@ export default function AppShell({ user, onLogout, onUserChange, googleResult }:
       }
     }
   }
+
+  useBack(phone && profileOpen, closeProfile)
 
   const refresh = useCallback(async () => {
     try {
@@ -141,6 +181,15 @@ export default function AppShell({ user, onLogout, onUserChange, googleResult }:
   useEffect(() => {
     refresh()
   }, [refresh])
+
+  // Keep the safety plan on this device from the start, not only after it was opened.
+  useEffect(() => {
+    getSafetyPlan()
+      .then(keepPlan)
+      .catch(() => {
+        /* keep whatever copy is here */
+      })
+  }, [])
 
   function handleSubmitted(response: EntryResponse, rawText: string, options: { live?: boolean; silent?: boolean } = {}) {
     const userTurn: Message = {
@@ -182,68 +231,69 @@ export default function AppShell({ user, onLogout, onUserChange, googleResult }:
   }
 
   return (
-    <div className="app">
+    <div className={`app${phone ? ' phone' : ''}${keyboardOpen ? ' typing' : ''}`}>
       <div className="glow" aria-hidden="true" />
-      <header>
-        <div>
-          <h1 className="brand-lockup">
-            <Logo size={40} />
-            HealAura
-          </h1>
-          <p className="subtitle">Hi, {user.preferred_name || user.username} · a softer place to land</p>
-        </div>
-        <div className="header-actions">
-          {tab === 'ai' && (
-            <>
-              <button
-                type="button"
-                className={`voice-toggle${voice.enabled ? ' on' : ''}`}
-                onClick={voice.toggle}
-                aria-pressed={voice.enabled}
-              >
-                {voice.enabled ? (
-                  <Volume2 size={16} aria-hidden="true" />
-                ) : (
-                  <VolumeX size={16} aria-hidden="true" />
-                )}
-                {voice.enabled ? 'Voice on' : 'Voice off'}
-              </button>
-              {voice.enabled && voice.voices.length > 0 && (
-                <select
-                  className="voice-select"
-                  value={voice.voice}
-                  onChange={(e) => voice.setVoice(e.target.value)}
-                  aria-label="Reply voice"
-                >
-                  {(['Indian', 'International'] as const).map((family) => (
-                    <optgroup
-                      key={family}
-                      label={family === 'Indian' ? 'Indian · all languages' : 'International · English'}
-                    >
-                      {voice.voices
-                        .filter((v) => v.family === family)
-                        .map((v) => (
-                          <option key={v.id} value={v.id} disabled={!v.available}>
-                            {v.label} ({v.gender === 'f' ? 'female' : 'male'})
-                            {v.available ? '' : ' · not enabled yet'}
-                          </option>
-                        ))}
-                    </optgroup>
-                  ))}
-                </select>
-              )}
-            </>
+      {phone ? (
+        <header className="topbar">
+          {tab === 'ai' ? (
+            <h1 className="brand-lockup">
+              <Logo size={30} />
+              HealAura
+            </h1>
+          ) : (
+            <h1>{tabs.find((t) => t.id === tab)?.label}</h1>
           )}
-          <button type="button" className="voice-toggle" onClick={() => setProfileOpen(true)}>
-            <UserRound size={16} aria-hidden="true" />
-            Profile
+          {tab === 'ai' && (
+            <button type="button" className="icon-btn" onClick={() => setSheet('reminders')} aria-label="Reminders">
+              <Bell size={22} />
+            </button>
+          )}
+          <button type="button" className="avatar" onClick={() => setSheet('account')} aria-label="Account and settings">
+            {(user.preferred_name || user.username).slice(0, 1).toUpperCase()}
           </button>
-          <button type="button" className="voice-toggle" onClick={onLogout}>
-            <LogOut size={16} aria-hidden="true" />
-            Sign out
-          </button>
-        </div>
-      </header>
+        </header>
+      ) : (
+        <header>
+          <div>
+            <h1 className="brand-lockup">
+              <Logo size={40} />
+              HealAura
+            </h1>
+            <p className="subtitle">Hi, {user.preferred_name || user.username} · a softer place to land</p>
+          </div>
+          <div className="header-actions">
+            <ThemeToggle />
+            {tab === 'ai' && (
+              <>
+                <button
+                  type="button"
+                  className={`voice-toggle${voice.enabled ? ' on' : ''}`}
+                  onClick={voice.toggle}
+                  aria-pressed={voice.enabled}
+                >
+                  {voice.enabled ? (
+                    <Volume2 size={16} aria-hidden="true" />
+                  ) : (
+                    <VolumeX size={16} aria-hidden="true" />
+                  )}
+                  {voice.enabled ? 'Voice on' : 'Voice off'}
+                </button>
+                {voice.enabled && voice.voices.length > 0 && (
+                  <VoiceSelect voice={voice.voice} voices={voice.voices} onChange={voice.setVoice} />
+                )}
+              </>
+            )}
+            <button type="button" className="voice-toggle" onClick={() => setProfileOpen(true)}>
+              <UserRound size={16} aria-hidden="true" />
+              Profile
+            </button>
+            <button type="button" className="voice-toggle" onClick={onLogout}>
+              <LogOut size={16} aria-hidden="true" />
+              Sign out
+            </button>
+          </div>
+        </header>
+      )}
 
       {notice && (
         <div className="setup-banner glass" role="status">
@@ -276,28 +326,31 @@ export default function AppShell({ user, onLogout, onUserChange, googleResult }:
         />
       )}
 
-      <nav className="tabs glass" role="tablist">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            role="tab"
-            aria-selected={tab === t.id}
-            aria-label={t.label}
-            title={t.label}
-            className={`tab${tab === t.id ? ' active' : ''}`}
-            onClick={() => setTab(t.id)}
-          >
-            <t.icon className="tab-icon" size={18} aria-hidden="true" />
-            <span className="tab-label">{t.label}</span>
-          </button>
-        ))}
-      </nav>
+      {!phone && (
+        <nav className="tabs glass" role="tablist">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              role="tab"
+              aria-selected={tab === t.id}
+              aria-label={t.label}
+              title={t.label}
+              className={`tab${tab === t.id ? ' active' : ''}`}
+              onClick={() => setTab(t.id)}
+            >
+              <t.icon className="tab-icon" size={18} aria-hidden="true" />
+              <span className="tab-label">{t.label}</span>
+            </button>
+          ))}
+        </nav>
+      )}
 
-      <main>
+      <main key={tab} className={tab === 'ai' || tab === 'community' ? 'fill' : undefined}>
         {tab === 'ai' && (
           <>
             {/* The chat scrolls inside this panel; the input stays pinned at its bottom. */}
             <section className="chat-panel" ref={chatPanelRef}>
+              {!phone && (
               <div className="chat-head">
                 <h2>Today</h2>
                 <div className="chat-options" role="radiogroup" aria-label="Reply style">
@@ -322,6 +375,7 @@ export default function AppShell({ user, onLogout, onUserChange, googleResult }:
               ))}
                 </div>
               </div>
+              )}
               <div className="chat-scroll" ref={chatScrollRef}>
                 {loadError && <p className="error">Could not load today: {loadError}</p>}
                 <Conversation
@@ -333,12 +387,15 @@ export default function AppShell({ user, onLogout, onUserChange, googleResult }:
                   onOpenTab={setTab}
                 />
               </div>
+              <Checkins refreshKey={eventsKey} />
               <EntryInput mode={chatMode} onSubmitted={handleSubmitted} />
             </section>
-            <section>
-              <h2>Reminders</h2>
-              <ReminderList refreshKey={eventsKey} />
-            </section>
+            {!phone && (
+              <section>
+                <h2>Reminders</h2>
+                <ReminderList refreshKey={eventsKey} />
+              </section>
+            )}
           </>
         )}
         {tab === 'day' && <DailyLife onWrite={() => setTab('ai')} />}
@@ -348,10 +405,83 @@ export default function AppShell({ user, onLogout, onUserChange, googleResult }:
           </Suspense>
         )}
         {tab === 'trends' && <Trends />}
-        {tab === 'community' && <Community />}
+        {tab === 'calm' && (
+          <div className="stack">
+            <CalmTools />
+            <SafetyPlan />
+          </div>
+        )}
+        {tab === 'community' && (
+          <>
+            {user.is_admin && <ReportQueue />}
+            <Community />
+          </>
+        )}
         {tab === 'counsellors' && <Counsellors />}
         {tab === 'friends' && <Friends />}
       </main>
+
+      {phone && !keyboardOpen && (
+        <nav className="bottom-nav" aria-label="Main">
+          {tabs
+            .filter((t) => BAR[t.id])
+            .map((t) => (
+              <button key={t.id} type="button" aria-current={tab === t.id ? 'page' : undefined} onClick={() => setTab(t.id)}>
+                <span className="nav-pill">
+                  <t.icon size={22} aria-hidden="true" />
+                </span>
+                {BAR[t.id]}
+              </button>
+            ))}
+          <button type="button" aria-current={BAR[tab] ? undefined : 'page'} onClick={() => setSheet('more')}>
+            <span className="nav-pill">
+              <LayoutGrid size={22} aria-hidden="true" />
+            </span>
+            More
+          </button>
+        </nav>
+      )}
+      {phone && sheet === 'more' && (
+        <Sheet title="More" onClose={() => setSheet(null)}>
+          <div className="more-grid">
+            {tabs
+              .filter((t) => !BAR[t.id])
+              .map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-current={tab === t.id ? 'page' : undefined}
+                  onClick={() => {
+                    setTab(t.id)
+                    setSheet(null)
+                  }}
+                >
+                  <t.icon size={24} aria-hidden="true" />
+                  {t.label}
+                </button>
+              ))}
+          </div>
+        </Sheet>
+      )}
+      {phone && sheet === 'reminders' && (
+        <Sheet title="Reminders" onClose={() => setSheet(null)}>
+          <ReminderList refreshKey={eventsKey} />
+        </Sheet>
+      )}
+      {phone && sheet === 'account' && (
+        <AccountSheet
+          user={user}
+          voice={voice}
+          chatMode={chatMode}
+          onChatMode={changeMode}
+          onProfile={() => {
+            setSheet(null)
+            setProfileOpen(true)
+          }}
+          onLogout={onLogout}
+          onClose={() => setSheet(null)}
+        />
+      )}
     </div>
   )
 }

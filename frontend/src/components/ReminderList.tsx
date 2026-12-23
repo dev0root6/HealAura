@@ -165,6 +165,8 @@ export default function ReminderList({ refreshKey = 0 }: ReminderListProps) {
       {events.length > 0 && (
         <p className="muted small reminder-note">
           You'll get an email 1 hour before (or at 8 AM, if there's no time).
+          {events.some((e) => e.calendar_synced_at) &&
+            ' Not seeing one in Google Calendar? Tick “HealAura” in its list of calendars.'}
         </p>
       )}
       <ul className="reminder-list">
@@ -184,11 +186,16 @@ export default function ReminderList({ refreshKey = 0 }: ReminderListProps) {
                   <MailCheck size={13} aria-hidden="true" /> Emailed
                 </span>
               )}
-              {event.calendar_synced_at && (
-                <span className="tag confirmed-tag">
-                  <CalendarCheck size={13} aria-hidden="true" /> In Google Calendar
-                </span>
-              )}
+              {event.calendar_synced_at &&
+                (event.calendar_link ? (
+                  <a className="tag confirmed-tag" href={event.calendar_link} target="_blank" rel="noreferrer">
+                    <CalendarCheck size={13} aria-hidden="true" /> Open in Google Calendar
+                  </a>
+                ) : (
+                  <span className="tag confirmed-tag">
+                    <CalendarCheck size={13} aria-hidden="true" /> In Google Calendar
+                  </span>
+                ))}
               {removing === event.id ? (
                 <span className="reminder-actions">
                   <span className="small">Remove this reminder?</span>

@@ -5,6 +5,8 @@ import type { Channel, CommunityMessage } from '../api'
 export interface CommunityEvents {
   onMessage: (message: CommunityMessage) => void
   onChannel: (channel: Channel) => void
+  /** A message was hidden or removed for everyone. */
+  onRemove: (messageId: string) => void
   onTyping: (handle: string, channelId: string) => void
   /** Someone @mentioned this person. */
   onMention: (info: { channelId: string; channelName: string; from: string; message: CommunityMessage }) => void
@@ -59,6 +61,9 @@ export function useCommunitySocket(viewingChannel: string | null, events: Commun
             break
           case 'channel':
             eventsRef.current.onChannel(ev.channel as Channel)
+            break
+          case 'remove':
+            eventsRef.current.onRemove(ev.message_id as string)
             break
           case 'typing':
             eventsRef.current.onTyping(ev.handle as string, ev.channel_id as string)

@@ -6,6 +6,12 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validat
 
 VALID_TYPES = {"memory", "event", "task"}
 VALID_SENTIMENTS = {"positive", "negative", "neutral", "mixed"}
+# What a moment was about. "other" means none of these; entries from before topics existed have NULL.
+TOPICS = {
+    "studies": "Exams & studies", "placements": "Placements & career", "family": "Family",
+    "friends": "Friends", "relationship": "Relationship", "sleep": "Sleep", "health": "Health",
+    "money": "Money", "other": "Something else",
+}
 
 
 def _check_member(value: Optional[str], allowed: set[str], label: str) -> Optional[str]:
@@ -27,6 +33,9 @@ class Segment(BaseModel):
     event_time: Optional[time] = None
     person: Optional[str] = None
     ai_confidence: Optional[float] = None
+    topic: Optional[str] = None
+    # The reading matches a correction the person made earlier to a similar line.
+    learned: bool = False
 
 
 class EntryRequest(BaseModel):
@@ -60,6 +69,9 @@ class EntryOut(BaseModel):
     # Short name shown instead of the journal text; set when a reminder is edited or spoken.
     event_title: Optional[str] = None
     calendar_synced_at: Optional[datetime] = None
+    calendar_link: Optional[str] = None  # opens this event in Google Calendar
+    topic: Optional[str] = None
+    learned: bool = False
     created_at: datetime
 
 
@@ -136,6 +148,8 @@ class LiveAction(BaseModel):
     event_date: Optional[date] = None
     event_time: Optional[time] = None
     calendar: Optional[Literal["added", "off", "failed"]] = None
+    calendar_link: Optional[str] = None
+    can_undo: bool = False
     items: list[dict] = []
     counts: Optional[dict[str, int]] = None
     # Set when this is about a place, not a reminder: {area, list_name, on_map}
@@ -385,6 +399,12 @@ class EntryCorrection(BaseModel):
 
     corrected_type: Optional[str] = None
     corrected_sentiment: Optional[str] = None
+    topic: Optional[str] = None
+
+    @field_validator("topic")
+    @classmethod
+    def _check_topic(cls, v: Optional[str]) -> Optional[str]:
+        return _check_member(v, set(TOPICS), "topic")
 
     @field_validator("corrected_type")
     @classmethod
@@ -395,3 +415,40 @@ class EntryCorrection(BaseModel):
     @classmethod
     def _check_sentiment(cls, v: Optional[str]) -> Optional[str]:
         return _check_member(v, VALID_SENTIMENTS, "sentiment")
+
+
+class FriendAskAnswer(BaseModel):
+    send: bool
+
+
+class FollowUpIn(BaseModel):
+    """How an event went, or None to not say."""
+
+    felt: Optional[Literal["positive", "mixed", "negative"]] = None
+
+
+class ReportIn(BaseModel):
+    reason: Literal["hurtful", "unsafe", "spam", "worried"]
+
+
+class ReviewIn(BaseModel):
+    keep: bool
+
+
+class TrustedPerson(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    phone: str = Field(default="", max_length=20, pattern=r"^[0-9+\-() ]*$")
+
+
+class SafetyPlan(BaseModel):
+    """The person's own plan for hard moments, in their words."""
+
+    signs: list[str] = Field(default_factory=list, max_length=10)
+    steps: list[str] = Field(default_factory=list, max_length=10)
+    people: list[TrustedPerson] = Field(default_factory=list, max_length=10)
+    reasons: list[str] = Field(default_factory=list, max_length=10)
+
+    @field_validator("signs", "steps", "reasons")
+    @classmethod
+    def _tidy(cls, v: list[str]) -> list[str]:
+        return [" ".join(x.split())[:200] for x in v if x.strip()]

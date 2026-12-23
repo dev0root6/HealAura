@@ -5,6 +5,7 @@ import {
   Check,
   Clock3,
   CornerDownRight,
+  Flag,
   Hash,
   ImagePlus,
   Pencil,
@@ -13,6 +14,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
+import { usePhone } from '../hooks/usePhone'
 import {
   checkAlias,
   communityImageUrl,
@@ -20,11 +22,13 @@ import {
   getChannelMessages,
   getChannels,
   postChannelMessage,
+  reportMessage,
   searchMembers,
   setAlias,
   uploadCommunityImage,
 } from '../api'
-import type { Channel, CommunityMessage, Member } from '../api'
+import type { Channel, CommunityMessage, Member, ReportReason } from '../api'
+import { REPORT_REASONS } from '../reportReasons'
 import { useCommunitySocket } from '../hooks/useCommunitySocket'
 
 const LAST_CHANNEL_KEY = 'healaura:last-channel'
@@ -152,6 +156,7 @@ function AliasSetup({
 }
 
 export default function Community() {
+  const phone = usePhone()
   const [channels, setChannels] = useState<Channel[]>([])
   const [active, setActive] = useState<string | null>(null)
   const [messages, setMessages] = useState<CommunityMessage[]>([])
@@ -164,6 +169,8 @@ export default function Community() {
   const [image, setImage] = useState<{ file: File; preview: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [reporting, setReporting] = useState<string | null>(null) // message id
+  const [reportNote, setReportNote] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const [editingAlias, setEditingAlias] = useState(false)
   const [newName, setNewName] = useState('')
@@ -191,6 +198,7 @@ export default function Community() {
   const live = useCommunitySocket(active, {
     onMessage: addMessage,
     onChannel: (c) => setChannels((prev) => (prev.some((p) => p.id === c.id) ? prev : [...prev, c])),
+    onRemove: (id) => setMessages((prev) => prev.filter((m) => m.id !== id)),
     onTyping: (handle, channelId) => {
       if (channelId === activeRef.current) setTyping((t) => ({ ...t, [handle]: Date.now() + TYPING_SHOWN_MS }))
     },
@@ -329,6 +337,26 @@ export default function Community() {
       addMessage(await postChannelMessage(active, content, imageId))
       setText('')
       clearImage()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function report(id: string, reason: ReportReason) {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      const { hidden_for_you } = await reportMessage(id, reason)
+      if (hidden_for_you) setMessages((prev) => prev.filter((m) => m.id !== id))
+      setReporting(null)
+      setReportNote(
+        hidden_for_you
+          ? 'Thanks. You won’t see that message any more, and a moderator can review it.'
+          : 'Thanks for looking out for them. A kind reply helps, and so does sharing Tele-MANAS: 14416, free, any time. If they may be in immediate danger, call 112.',
+      )
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -542,6 +570,18 @@ export default function Community() {
                   <time className="msg-time" dateTime={m.created_at}>
                     {timeLabel(m.created_at)}
                   </time>
+                  {!mine && (
+                    <button
+                      type="button"
+                      className="icon-btn tiny msg-report"
+                      onClick={() => setReporting(reporting === m.id ? null : m.id)}
+                      aria-expanded={reporting === m.id}
+                      aria-label={`Report this message from ${m.handle}`}
+                      title="Report"
+                    >
+                      <Flag size={12} />
+                    </button>
+                  )}
                 </span>
                 {parent && (
                   <span className="community-reply-to">
@@ -555,6 +595,15 @@ export default function Community() {
                   </a>
                 )}
                 {m.content && <p className="community-text">{renderText(m.content, me)}</p>}
+                {reporting === m.id && (
+                  <div className="report-menu" role="group" aria-label="Why are you reporting this?">
+                    {REPORT_REASONS.map((r) => (
+                      <button key={r.id} type="button" className="chip" disabled={busy} onClick={() => report(m.id, r.id)}>
+                        {r.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )
           })}
@@ -573,6 +622,11 @@ export default function Community() {
           <div ref={endRef} />
         </div>
 
+        {reportNote && (
+          <button type="button" className="mention-toast" onClick={() => setReportNote(null)}>
+            {reportNote}
+          </button>
+        )}
         {error && <p className="error compose-error">{error}</p>}
 
         {needsAlias || editingAlias ? (
@@ -632,7 +686,7 @@ export default function Community() {
                 onChange={onTextChange}
                 onKeyDown={onComposerKey}
                 onBlur={() => setTimeout(() => setSuggest(null), 150)}
-                placeholder={channel ? `Message #${channel.name} · @ to mention, @HealAura to ask the AI` : 'Say something…'}
+                placeholder={!channel ? 'Say something…' : phone ? `Message #${channel.name}` : `Message #${channel.name} · @ to mention, @HealAura to ask the AI`}
                 maxLength={1000}
                 rows={1}
                 disabled={busy || !active}

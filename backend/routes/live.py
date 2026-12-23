@@ -10,8 +10,9 @@ import json
 import logging
 from datetime import date, datetime, time, timedelta
 from typing import Literal, Optional
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 import auth
@@ -25,6 +26,7 @@ import trends
 from live_agent import Decision, say, when
 from models import LiveAction, LiveResponse, UserOut
 from routes.entries import finish_entry, hear, think
+from routes.events import remove_event
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +61,9 @@ async def live_turn(
 
     stored = await db.get_pending(user.id)
     pending = json.loads(stored) if stored else None
-    answer = live_agent.yes_or_no(text) if pending else None
+    just_saved = bool(pending) and pending.get("kind") == "done"
+    # A bare "no" after something was saved may answer the conversation, so it never undoes it.
+    answer = live_agent.yes_or_no(text) if pending and not just_saved else None
     if answer is not None and (not answer or _complete(pending)):
         return await _answer(user, answer, lang, text)
 
@@ -68,19 +72,18 @@ async def live_turn(
     try:
         decision = await live_agent.decide(text, pending, _now())
         if decision.action == "chat" or decision.crisis:
-            if pending:
+            if pending and not just_saved:
                 await db.take_pending(user.id)
             return await conversation(thinking, crisis=decision.crisis)
-        if decision.action == "add_reminder" and decision.shared_more:
-            return await _propose(user, decision, pending, lang, text, detected, await thinking)
         if decision.action == "add_reminder":
-            return await _propose(user, decision, pending, lang, text, detected)
+            thought = await thinking if decision.shared_more else None
+            return await _remind(user, decision, pending, lang, text, detected, thought)
         if decision.action == "save_place":
             thought = await thinking if decision.shared_more else None
             return await _propose_place(user, decision, pending, lang, text, detected, thought)
         if decision.action in ("confirm", "cancel"):
             return await _answer(user, decision.action == "confirm", lang, text)
-        if pending:
+        if pending and not just_saved:
             await db.take_pending(user.id)
         if decision.action == "upcoming":
             return await _upcoming(user, lang, text)
@@ -95,15 +98,15 @@ async def live_turn(
 
 @router.post("/answer", response_model=LiveResponse)
 async def answer_with_button(payload: AnswerIn, user: UserOut = Depends(auth.get_current_user)) -> LiveResponse:
-    """The Save and Cancel buttons on the card: the same as saying yes or no."""
+    """The Save, Cancel and Undo buttons on the card."""
     stored = await db.get_pending(user.id)
     lang = (json.loads(stored).get("lang") if stored else None) or live_agent.language_for("", None, user.language)
     return await _answer(user, payload.save, lang, None)
 
 
 def _complete(pending: dict) -> bool:
-    """Whether a yes is enough to save it."""
-    return bool(pending["name"] if pending.get("kind") == "place" else pending["date"])
+    """Whether a yes is enough to save it. A waiting reminder still needs its day."""
+    return bool(pending.get("kind") == "place" and pending["name"])
 
 
 async def _respond(
@@ -117,41 +120,90 @@ async def _respond(
     return LiveResponse(entries=list(entries), reply=message, transcript=text or "", action=action)
 
 
-async def _propose(
+async def _remind(
     user: UserOut, decision: Decision, pending: Optional[dict], lang: str, text: str,
     detected: Optional[str], thought=None,
 ) -> LiveResponse:
-    """Read the reminder back and wait for a yes."""
-    before = pending if pending and pending.get("kind") != "place" else {}
+    """Save the reminder they asked for and read it back, or ask for the day if it's missing."""
+    kind = pending.get("kind") if pending else None
+    fixing = kind == "done" and decision.changes_last
+    before = pending if pending and (fixing or kind is None) else {}
     title = decision.title or before.get("title") or "Reminder"
     day = decision.day or (date.fromisoformat(before["date"]) if before.get("date") else None)
     at = decision.at or (time.fromisoformat(before["time"]) if before.get("time") else None)
+    entry_id = UUID(before["entry_id"]) if before.get("entry_id") else None
     now = _now()
+    question = None
     if day is None:
         question = say("ask_day", lang, title=title)
     elif day < now.date() or (day == now.date() and at and at <= now.time()):
         question, day, at = say("past", lang), None, None
+
+    done = None
+    if thought is not None:
+        # They also talked about their day: keep that in the journal and answer it too.
+        # The event is left out of it, since it is saved below under its short name.
+        done = await finish_entry(user, text, thought, language_code=detected, events=False)
+        if done.reply.crisis:
+            await db.take_pending(user.id)
+            return LiveResponse(entries=done.entries, reply=done.reply, transcript=text)
+
+    if question:
+        await db.set_pending(user.id, json.dumps({
+            "title": title, "date": None, "time": at.strftime("%H:%M") if at else None, "lang": lang,
+            "entry_id": str(entry_id) if entry_id else None,
+        }, ensure_ascii=False))
+        reply, action = question, LiveAction(kind="ask", title=title)
     else:
-        question = say("ask", lang, title=title, when=when(day, at, lang, now.date()))
+        reply, action = await _save_reminder(user, lang, title, day, at, entry_id)
+    if done is None:
+        return await _respond(user, lang, text, reply, action)
+    answered = await _respond(user, lang, text, reply, action, entries=done.entries, message_id=done.reply.id)
+    return _joined(answered, done.reply, reply)
+
+
+async def _save_reminder(
+    user: UserOut, lang: str, title: str, day: date, at: Optional[time], entry_id: Optional[UUID]
+) -> tuple[str, LiveAction]:
+    """Save it here and in Google Calendar. With an entry_id, change that reminder instead."""
+    entry = None
+    if entry_id and await db.get_event(user.id, entry_id):  # not removed from the list meanwhile
+        entry = await db.edit_event(user.id, entry_id, title, day, at)
+    if entry is None:
+        # Saying the same thing twice shouldn't make two reminders.
+        same = [
+            e for e in await db.fetch_upcoming_events(user.id)
+            if (e.event_title or "").lower() == title.lower() and (e.event_date, e.event_time) == (day, at)
+        ]
+        entry = same[0] if same else await db.add_reminder(user.id, title, day, at, None)
+    calendar = await google_client.sync_event(user.id, entry)
+    saved = await db.get_event(user.id, entry.id) or entry
     await db.set_pending(user.id, json.dumps({
-        "title": title, "date": day.isoformat() if day else None,
+        "kind": "done", "entry_id": str(entry.id), "title": title, "date": day.isoformat(),
         "time": at.strftime("%H:%M") if at else None, "lang": lang,
     }, ensure_ascii=False))
-    action = LiveAction(
-        kind="confirm" if day else "ask", title=title, event_date=day, event_time=at,
-        when=when(day, at, lang, now.date()) if day else None,
+    label = when(day, at, lang, _now().date())
+    key = {"added": "saved_calendar", "failed": "saved_failed"}.get(calendar, "saved")
+    return say(key, lang, title=title, when=label), LiveAction(
+        kind="saved", title=title, when=label, event_date=day, event_time=at,
+        calendar=calendar, calendar_link=saved.calendar_link, can_undo=True,
     )
-    if thought is None:
-        return await _respond(user, lang, text, question, action)
 
-    # They also talked about their day: keep that in the journal and answer it too.
-    # The event itself is left out, since it's saved only after a yes.
-    done = await finish_entry(user, text, thought, language_code=detected, events=False)
-    if done.reply.crisis:
-        await db.take_pending(user.id)
-        return LiveResponse(entries=done.entries, reply=done.reply, transcript=text)
-    asked = await _respond(user, lang, text, question, action, entries=done.entries, message_id=done.reply.id)
-    return _joined(asked, done.reply, question)
+
+async def _undo(user: UserOut, stored: str, pending: dict, lang: str, text: Optional[str]) -> LiveResponse:
+    """Take back the reminder that was just saved, here and in Google Calendar."""
+    try:
+        await remove_event(UUID(pending["entry_id"]), user)
+    except HTTPException as exc:
+        if exc.status_code != 404:  # Google didn't respond; keep it so they can try again
+            await db.set_pending(user.id, stored)
+            return await _respond(
+                user, lang, text, say("undo_failed", lang, title=pending["title"]),
+                LiveAction(kind="saved", title=pending["title"], can_undo=True),
+            )
+    return await _respond(
+        user, lang, text, say("removed", lang, title=pending["title"]), LiveAction(kind="cancelled")
+    )
 
 
 def _joined(asked: LiveResponse, said, question: str) -> LiveResponse:
@@ -210,25 +262,18 @@ async def _propose_place(
 async def _answer(user: UserOut, yes: bool, lang: str, text: Optional[str]) -> LiveResponse:
     stored = await db.take_pending(user.id)
     pending = json.loads(stored) if stored else None
-    if not pending or (yes and not _complete(pending)):
-        return await _respond(user, lang, text, say("expired", lang), LiveAction(kind="cancelled"))
+    if not yes and pending and pending.get("kind") == "done":
+        return await _undo(user, stored, pending, lang, text)
     if not yes:
-        return await _respond(user, lang, text, say("cancelled", lang), LiveAction(kind="cancelled"))
-    if pending.get("kind") == "place":
-        place = await db.add_place(user.id, pending)
-        return await _respond(
-            user, lang, text, say("place_saved", lang, title=place.name, list=place.list_name),
-            LiveAction(kind="saved", title=place.name, place=_place_card(pending)),
-        )
-    day = date.fromisoformat(pending["date"])
-    at = time.fromisoformat(pending["time"]) if pending["time"] else None
-    entry = await db.add_reminder(user.id, pending["title"], day, at, None)
-    calendar = await google_client.sync_event(user.id, entry)
-    label = when(day, at, lang, _now().date())
-    reply = say("saved_calendar" if calendar == "added" else "saved", lang, title=entry.event_title, when=label)
-    return await _respond(user, lang, text, reply, LiveAction(
-        kind="saved", title=entry.event_title, when=label, event_date=day, event_time=at, calendar=calendar,
-    ))
+        key = "cancelled" if pending else "undo_late"
+        return await _respond(user, lang, text, say(key, lang), LiveAction(kind="cancelled"))
+    if not pending or not _complete(pending):
+        return await _respond(user, lang, text, say("expired", lang), LiveAction(kind="cancelled"))
+    place = await db.add_place(user.id, pending)
+    return await _respond(
+        user, lang, text, say("place_saved", lang, title=place.name, list=place.list_name),
+        LiveAction(kind="saved", title=place.name, place=_place_card(pending)),
+    )
 
 
 async def _upcoming(user: UserOut, lang: str, text: str) -> LiveResponse:

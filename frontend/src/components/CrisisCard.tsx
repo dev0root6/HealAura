@@ -1,19 +1,15 @@
+import { HELPLINES } from '../helplines'
+
 // Shown immediately when an entry mentions self-harm or suicide. It does not
 // wait for the well-being agent's thresholds, and it never auto-dials anyone.
-//
-// Numbers are India-wide services. Verify them before any real deployment.
-const HELPLINES = [
-  { name: 'Tele-MANAS', detail: 'Free, 24×7 mental health support · many Indian languages', tel: '14416' },
-  { name: 'Tele-MANAS (alt.)', detail: 'Toll-free line', tel: '1-800-891-4416' },
-  { name: 'Emergency', detail: 'Police · ambulance · immediate danger', tel: '112' },
-]
 
 interface CrisisCardProps {
   onOpenCounsellors: () => void
   onOpenFriends: () => void
+  onOpenPlan: () => void
 }
 
-export default function CrisisCard({ onOpenCounsellors, onOpenFriends }: CrisisCardProps) {
+export default function CrisisCard({ onOpenCounsellors, onOpenFriends, onOpenPlan }: CrisisCardProps) {
   return (
     <div className="crisis-card" role="alert">
       <p className="crisis-title">You don't have to go through this alone.</p>
@@ -38,6 +34,9 @@ export default function CrisisCard({ onOpenCounsellors, onOpenFriends }: CrisisC
         </button>
         <button type="button" className="chip" onClick={onOpenFriends}>
           Reach a close friend
+        </button>
+        <button type="button" className="chip" onClick={onOpenPlan}>
+          My safety plan
         </button>
       </div>
     </div>

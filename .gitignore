@@ -10,3 +10,8 @@ dist/
 
 # Google client files hold a secret
 client_secret*.json
+
+# Android signing keys and builds
+*.jks
+*.apk
+*.aab

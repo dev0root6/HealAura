@@ -1,0 +1,779 @@
+/* The app-style layout for phones: a slim top bar, bottom navigation, sheets
+   that slide up, and flat full-width surfaces. hooks/usePhone.ts uses the same
+   condition. */
+@media (max-width: 640px), (max-height: 500px) and (pointer: coarse) {
+  :root {
+    --bg: #fff6ef;
+    --bar: #ffece0;
+    --card: #fff;
+    --line: rgba(120, 70, 45, 0.12);
+    --on-pill: #a83a26;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  :root[data-theme='dark'] {
+    --bg: #1b1312;
+    --bar: #271c1a;
+    --card: #2b201e;
+    --line: rgba(255, 200, 175, 0.12);
+    --on-pill: #ffb7a6;
+  }
+
+  html,
+  body {
+    overscroll-behavior: none;
+  }
+  body {
+    min-height: 100dvh;
+    background: var(--bg);
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
+  button,
+  a,
+  nav,
+  .sheet-head,
+  .topbar {
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+  }
+  button:active:not(:disabled) {
+    opacity: 0.7;
+  }
+  .glow {
+    display: none;
+  }
+  .glass {
+    background: var(--card);
+    border: 0;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  /* 16px or more: smaller fields make some phones zoom in. */
+  input:not([type='checkbox']),
+  textarea,
+  select,
+  .inline-add input,
+  .new-channel input {
+    font-size: 16px;
+  }
+  .panel {
+    padding: 18px 16px;
+  }
+
+  /* --- Frame: only the middle scrolls --- */
+  .app.phone {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    max-width: none;
+    padding: 0;
+    overflow: hidden;
+  }
+  .phone > main {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 8px 16px 24px;
+    animation: screen-in 0.18s ease-out;
+  }
+  @keyframes screen-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+  .phone > main.fill {
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+    overflow: hidden;
+  }
+  .phone > .setup-banner {
+    flex: none;
+    margin: 0 12px 8px;
+    border-radius: 16px;
+  }
+
+  /* --- Top bar --- */
+  .topbar {
+    flex: none;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+    height: calc(56px + var(--safe-top));
+    margin: 0;
+    padding: var(--safe-top) 12px 0 16px;
+  }
+  .topbar h1 {
+    flex: 1;
+    min-width: 0;
+    font-size: 22px;
+  }
+  .topbar h1:not(.brand-lockup) {
+    background: none;
+    color: var(--text-h);
+  }
+  .topbar .icon-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+  }
+  .topbar .avatar {
+    width: 44px;
+    height: 44px;
+    border: 6px solid var(--bg);
+    font-family: inherit;
+    background-origin: border-box;
+    background-clip: padding-box;
+    cursor: pointer;
+  }
+
+  /* --- Bottom navigation --- */
+  .bottom-nav {
+    flex: none;
+    display: flex;
+    padding: 8px 4px calc(8px + var(--safe-bottom));
+    background: var(--bar);
+  }
+  .bottom-nav button {
+    flex: 1 1 0;
+    display: grid;
+    justify-items: center;
+    gap: 3px;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 600;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .nav-pill {
+    display: grid;
+    place-items: center;
+    width: 60px;
+    height: 32px;
+    border-radius: 16px;
+    transition: background 0.2s;
+  }
+  .bottom-nav [aria-current] {
+    color: var(--text-h);
+  }
+  .bottom-nav [aria-current] .nav-pill {
+    color: var(--on-pill);
+    background: rgba(255, 112, 80, 0.24);
+  }
+
+  /* --- Sheets --- */
+  .app > dialog.sheet {
+    position: fixed;
+    z-index: 60;
+  }
+  .sheet {
+    inset: auto 0 0;
+    width: 100%;
+    max-width: 560px;
+    max-height: calc(100dvh - 56px);
+    margin: 0 auto;
+    padding: 0;
+    border: 0;
+    border-radius: 28px 28px 0 0;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    color: var(--text);
+    background: var(--bg);
+    animation: sheet-in 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  @keyframes sheet-in {
+    from {
+      transform: translateY(100%);
+    }
+  }
+  .sheet::backdrop {
+    background: rgba(20, 10, 8, 0.5);
+  }
+  .sheet-body {
+    padding: 0 16px calc(20px + var(--safe-bottom));
+  }
+  .sheet-head {
+    padding: 12px 0 8px;
+    touch-action: none;
+  }
+  .sheet-head h2 {
+    margin: 0;
+  }
+  .sheet-grip {
+    display: block;
+    width: 36px;
+    height: 4px;
+    margin: 0 auto 14px;
+    border-radius: 2px;
+    background: var(--muted);
+    opacity: 0.5;
+  }
+  .more-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .more-grid button {
+    display: grid;
+    gap: 10px;
+    padding: 18px 16px;
+    border: 0;
+    border-radius: 20px;
+    background: var(--card);
+    font: inherit;
+    font-weight: 600;
+    text-align: left;
+    color: var(--text-h);
+    cursor: pointer;
+  }
+  .more-grid svg {
+    color: var(--coral-text);
+  }
+  .more-grid [aria-current] {
+    background: var(--accent-soft);
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    width: 100%;
+    min-height: 56px;
+    padding: 6px 4px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    background: none;
+    font: inherit;
+    text-align: left;
+    color: var(--text-h);
+  }
+  .row > svg {
+    flex: none;
+    color: var(--muted);
+  }
+  .row > span {
+    flex: 1;
+  }
+  .row.danger {
+    border: 0;
+    color: var(--danger);
+  }
+  .row.danger > svg {
+    color: inherit;
+  }
+  .switch {
+    flex: none;
+    width: 50px;
+    height: 30px;
+    padding: 4px;
+    border-radius: 15px;
+    background: var(--muted);
+    transition: background 0.2s;
+  }
+  .switch::before {
+    content: '';
+    display: block;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: #fff;
+    transition: transform 0.2s;
+  }
+  [aria-checked='true'] > .switch {
+    background: var(--o2);
+  }
+  [aria-checked='true'] > .switch::before {
+    transform: translateX(20px);
+  }
+  .segments {
+    display: flex;
+    padding: 3px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+  }
+  .segments button {
+    min-height: 36px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 999px;
+    background: none;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-h);
+  }
+  .segments [aria-checked='true'] {
+    background: var(--card);
+  }
+  .sheet .voice-select {
+    width: 100%;
+    margin: 10px 0;
+    padding: 12px 14px;
+    border: 0;
+    border-radius: 14px;
+    background: var(--card);
+  }
+
+  /* --- Chat --- */
+  .phone .chat-panel {
+    flex: 1;
+    min-height: 0;
+    height: auto;
+    margin: 0;
+  }
+  .phone .chat-scroll {
+    padding: 8px 12px 12px;
+    mask-image: none;
+  }
+  .phone .chat-scroll:not(:has(.conversation)) {
+    display: grid;
+    place-content: center;
+    text-align: center;
+  }
+  .phone .conversation {
+    gap: 10px;
+  }
+  .phone .turn {
+    max-width: 84%;
+    padding: 10px 14px;
+    border: 0;
+    border-radius: 20px;
+    font-size: 16px;
+    overflow-wrap: anywhere;
+  }
+  .phone .turn-user {
+    border-bottom-right-radius: 6px;
+  }
+  .phone .turn-assistant {
+    border-bottom-left-radius: 6px;
+    background: var(--card);
+  }
+  .phone .turn:has(.entry-card, .crisis-card) {
+    width: 94%;
+    max-width: 94%;
+  }
+  .phone .turn-actions button {
+    font-size: 13px;
+    opacity: 0.9;
+  }
+  .phone .checkin {
+    flex: none;
+    gap: 10px;
+    margin: 0 12px 6px;
+    padding: 12px 14px;
+  }
+  .phone .checkin > p {
+    flex-basis: 100%;
+  }
+  .phone .checkin[role='status'] > p {
+    flex: 1;
+  }
+  .phone .checkin .link {
+    margin: 0;
+    line-height: 38px;
+  }
+  .phone.typing .checkin {
+    display: none;
+  }
+  .phone .checkin .chip {
+    padding: 8px 12px;
+  }
+
+  /* The message bar: a pill with the mic inside, and Live or Send beside it. */
+  .phone .chat-panel .entry-input {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 6px 8px;
+    margin: 0;
+    padding: 6px 12px 10px;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .phone .entry-input > p {
+    flex-basis: 100%;
+    margin: 0;
+    padding: 0 6px;
+  }
+  .phone .entry-input > .live-card {
+    flex-basis: 100%;
+  }
+  .phone .entry-input textarea {
+    flex: 1;
+    min-width: 0;
+    min-height: 48px;
+    max-height: 132px;
+    padding: 11px 50px 11px 18px;
+    border: 0;
+    border-radius: 24px;
+    line-height: 26px;
+    resize: none;
+    field-sizing: content;
+    background: var(--card);
+  }
+  .phone .entry-input .input-actions {
+    position: relative;
+    flex-wrap: nowrap;
+  }
+  .phone .entry-input .input-actions button {
+    height: 48px;
+    border-radius: 24px;
+  }
+  .phone .entry-input .record {
+    position: absolute;
+    right: 100%;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    margin-right: 10px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--coral-text);
+  }
+  .phone .entry-input .record.recording {
+    height: 40px;
+    width: 40px;
+    margin: 0 12px 4px 0;
+    color: #fff;
+    background: var(--o2);
+  }
+  .phone .entry-input:not(.talking) .live {
+    padding: 0 16px;
+    border: 0;
+    font-weight: 700;
+    color: #fff;
+    background: linear-gradient(120deg, var(--o1), var(--o2));
+  }
+  .phone .entry-input button[type='submit'] {
+    display: grid;
+    place-items: center;
+    width: 48px;
+    padding: 0;
+    box-shadow: none;
+  }
+  .phone .entry-input:not(.has-text) button[type='submit'],
+  .phone .entry-input.has-text .live,
+  .phone .entry-input.has-text .record {
+    display: none;
+  }
+  .phone .chat-panel .entry-input.talking {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    max-height: 75%;
+    overflow-y: auto;
+    padding: 12px 16px 14px;
+    border-radius: 28px 28px 0 0;
+    background: var(--bar);
+    text-align: center;
+  }
+  .phone .entry-input.talking > * {
+    flex: none;
+  }
+  .phone .talking .input-actions button {
+    flex: 1;
+    justify-content: center;
+  }
+
+  /* --- The other screens: the top bar already names them --- */
+  .phone .daily-head h2,
+  .phone .places-head h2,
+  .phone .trends-head h2 {
+    display: none;
+  }
+  .phone .day-nav {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .phone .day-nav .icon-btn {
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    background: var(--card);
+  }
+  .phone .diary-page {
+    background-image: none;
+    background-color: var(--card);
+  }
+  .phone .diary-body {
+    line-height: 28px;
+  }
+  .phone .range-picker,
+  .phone .places-head .chat-options {
+    width: 100%;
+    margin: 0;
+  }
+  .phone .range-picker .chip,
+  .phone .places-head .chip {
+    flex: 1;
+    justify-content: center;
+    min-height: 40px;
+  }
+  .phone .daily > .small,
+  .phone .places > .small,
+  .phone .trends-intro {
+    margin: 8px 0;
+    font-size: 14px;
+  }
+  .phone .stat-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .phone .stat {
+    padding: 14px 12px;
+  }
+  .phone .stat-label {
+    font-size: 12px;
+    line-height: 1.35;
+  }
+  .phone .place-card,
+  .reminder-card,
+  .phone .alert-list li {
+    border: 0;
+    background: var(--card);
+  }
+  .phone .place-card.selected {
+    box-shadow: inset 0 0 0 2px var(--o2);
+  }
+  .phone .card-grid {
+    grid-template-columns: 1fr;
+  }
+  .phone .counsellor-actions .chip {
+    flex: 1;
+    justify-content: center;
+    min-height: 44px;
+  }
+  .phone main .panel .primary:not(.checkin-actions *) {
+    min-height: 48px;
+  }
+  .reminder-card .icon-btn,
+  .phone .place-meta .icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+
+  /* --- Community fills the screen --- */
+  .phone .community-shell {
+    flex: 1;
+    min-height: 0;
+    height: auto;
+    border-radius: 0;
+    background: none;
+  }
+  .phone .report-queue {
+    flex: none;
+    max-height: 40%;
+    margin: 0 12px 8px;
+    overflow-y: auto;
+  }
+  .phone .channel-list {
+    padding: 0 12px 8px;
+    background: none;
+  }
+  .phone .channel-list ul {
+    scrollbar-width: none;
+  }
+  .phone .channel-item {
+    min-height: 40px;
+    padding: 0 14px;
+    border-radius: 20px;
+    background: var(--card);
+    box-shadow: none;
+  }
+  .phone .channel-item.active {
+    color: var(--on-pill);
+    background: rgba(255, 112, 80, 0.24);
+  }
+  .phone .channel-header {
+    display: none;
+  }
+  .phone .community-msg {
+    border: 0;
+    border-radius: 20px;
+    background: var(--card);
+  }
+  .phone .community-msg.bot {
+    background: var(--ai-bg);
+  }
+  .phone .community-msg.mine {
+    background: linear-gradient(135deg, rgba(255, 143, 60, 0.3), rgba(255, 90, 95, 0.26));
+  }
+  .phone .community-compose {
+    padding: 0 12px;
+  }
+  .phone .community-compose textarea {
+    min-height: 48px;
+    border: 0;
+    border-radius: 24px;
+    line-height: 26px;
+    background: var(--card);
+  }
+  .phone .community-compose .primary,
+  .phone .icon-btn.attach {
+    flex: none;
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    box-shadow: none;
+  }
+  .phone .compose-hint {
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  /* --- Profile: a full screen --- */
+  .app > .modal-backdrop {
+    display: block;
+    padding: 0;
+    backdrop-filter: none;
+    background: var(--bg);
+  }
+  .modal {
+    min-height: 100dvh;
+    max-height: none;
+    padding: calc(14px + var(--safe-top)) 16px 0;
+    border-radius: 0;
+    background: var(--bg);
+    animation: screen-in 0.18s ease-out;
+  }
+  .modal-close {
+    top: calc(8px + var(--safe-top));
+    width: 44px;
+    height: 44px;
+  }
+  .modal > h2 {
+    margin-right: 48px;
+  }
+  .modal-actions {
+    position: sticky;
+    bottom: 0;
+    margin: 16px -16px 0;
+    padding: 12px 16px calc(12px + var(--safe-bottom));
+    background: var(--bg);
+    border-top: 1px solid var(--line);
+  }
+  .modal-actions .primary {
+    flex: 1;
+    min-height: 48px;
+    border-radius: 24px;
+  }
+
+  /* --- Welcome, sign-in and sign-up --- */
+  .welcome {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    min-height: 100dvh;
+    padding: calc(12px + var(--safe-top)) 24px calc(16px + var(--safe-bottom));
+  }
+  .welcome > .theme-toggle {
+    align-self: flex-end;
+    width: 44px;
+    height: 44px;
+    margin: 0 -8px -20px 0;
+  }
+  .welcome-top {
+    display: grid;
+    justify-items: center;
+    gap: 16px;
+    margin-top: auto;
+    text-align: center;
+  }
+  .welcome h1 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 34px;
+    font-weight: 600;
+    line-height: 1.12;
+    letter-spacing: -0.02em;
+    color: var(--text-h);
+  }
+  .welcome ul {
+    display: grid;
+    gap: 14px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .welcome li {
+    display: flex;
+    gap: 16px;
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--muted);
+  }
+  .welcome li svg {
+    flex: none;
+    margin-top: 2px;
+    color: var(--coral-text);
+  }
+  .welcome li strong {
+    display: block;
+    font-size: 15px;
+    color: var(--text-h);
+  }
+  .welcome-actions {
+    position: sticky;
+    bottom: 0;
+    display: grid;
+    gap: 10px;
+    margin: auto -24px calc(-16px - var(--safe-bottom));
+    padding: 12px 24px calc(12px + var(--safe-bottom));
+    background: var(--bg);
+    text-align: center;
+  }
+  .welcome-actions button,
+  .auth-card .primary,
+  .auth-card .google-btn {
+    justify-self: stretch;
+    min-height: 52px;
+    border-radius: 26px;
+  }
+  .welcome-actions .ghost {
+    border: 0;
+    background: var(--accent-soft);
+  }
+  .welcome-actions p {
+    margin: 4px 0 0;
+  }
+  .auth-screen {
+    min-height: 100dvh;
+    place-items: start center;
+    padding: var(--safe-top) 0 var(--safe-bottom);
+  }
+  .auth-card {
+    max-width: 480px;
+    padding: 8px 24px 24px;
+    background: none;
+  }
+  .auth-card .back {
+    min-height: 48px;
+    font-size: 15px;
+  }
+  .auth-card input {
+    min-height: 52px;
+    border-radius: 16px;
+    background: var(--card);
+  }
+}
+
+@media (max-width: 640px) and (prefers-reduced-motion: reduce) {
+  .phone > main,
+  .modal,
+  .sheet {
+    animation: none;
+  }
+}

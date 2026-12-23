@@ -27,6 +27,7 @@ from models import (
     EntryResponse,
     EntryOut,
     MessageOut,
+    Segment,
     SpeechRequest,
     SuggestRequest,
     TrendsOut,
@@ -65,10 +66,14 @@ async def _reply(user: UserOut, raw_text: str, mode: str) -> tuple[str, bool, bo
     return await backchannel.respond(raw_text, user.language)
 
 
+async def _classify(user: UserOut, raw_text: str):
+    return await classify.classify_with_confidence(raw_text, await db.recent_corrections(user.id))
+
+
 async def think(user: UserOut, raw_text: str, mode: str):
     """Classify an entry and write the reply, without storing anything yet."""
     return await asyncio.gather(
-        classify.classify_with_confidence(raw_text),
+        _classify(user, raw_text),
         _reply(user, raw_text, mode),
         return_exceptions=True,
     )
@@ -101,6 +106,8 @@ async def finish_entry(
     segments, used_fallback = classified
     if not events:
         segments = [s for s in segments if not (s.type == "event" and s.event_date)]
+    if crisis:
+        segments = _without_events(segments)
     user_msg = await db.insert_message(user.id, "user", raw_text, language_code=language_code)
     stored = await db.insert_segments(
         user.id, raw_text, segments, is_fallback=used_fallback, message_id=user_msg.id
@@ -116,10 +123,24 @@ async def finish_entry(
         crisis=crisis,
         language_code=language_code,
     )
-    # The well-being agent decides, from recent context, whether to quietly
-    # reach out to the user's close friends. It never raises.
+    # The well-being agent decides, from recent context, whether to reach out or
+    # to ask first. It never raises.
     await agent.evaluate_and_alert(user, needs_support=needs_support, crisis=crisis)
     return EntryResponse(entries=stored, reply=reply)
+
+
+def _without_events(segments: list[Segment]) -> list[Segment]:
+    """Keep self-harm words out of reminders, the calendar and "How did it go?".
+
+    Only the lines that contain them lose their date. When no single line does (the
+    model saw it in the whole message), all of them do, to be safe.
+    """
+    flagged = [safety.matches_crisis_phrase(s.segment_text) for s in segments]
+    return [
+        s.model_copy(update={"type": "memory" if s.type == "event" else s.type, "event_date": None, "event_time": None})
+        if hit or not any(flagged) else s
+        for s, hit in zip(segments, flagged)
+    ]
 
 
 @router.get("", response_model=list[EntryOut])
@@ -141,6 +162,7 @@ async def correct_entry(
         entry_id,
         corrected_type=payload.corrected_type,
         corrected_sentiment=payload.corrected_sentiment,
+        topic=payload.topic,
     )
     if updated is None:
         raise HTTPException(status_code=404, detail="Entry not found")

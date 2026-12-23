@@ -71,6 +71,7 @@ from routes.entries import router as entries_router  # noqa: E402
 from routes.events import router as events_router  # noqa: E402
 from routes.friends import router as friends_router  # noqa: E402
 from routes.google import router as google_router  # noqa: E402
+from routes.insights import router as insights_router  # noqa: E402
 from routes.jobs import router as jobs_router  # noqa: E402
 from routes.live import router as live_router  # noqa: E402
 from routes.places import router as places_router  # noqa: E402
@@ -78,6 +79,7 @@ from routes.support import router as support_router  # noqa: E402
 
 app.include_router(auth_router)
 app.include_router(entries_router)
+app.include_router(insights_router)
 app.include_router(events_router)
 app.include_router(support_router)
 app.include_router(community_router)

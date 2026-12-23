@@ -1,9 +1,11 @@
-import { AudioLines, Mic, MicOff, PhoneOff, Square } from 'lucide-react'
+import { AudioLines, Mic, MicOff, PhoneOff, SendHorizontal, Square } from 'lucide-react'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { answerLive, submitAudio, submitEntry, submitLive } from '../api'
 import type { ChatMode, EntryResponse, LiveAction } from '../api'
+import { useBack } from '../hooks/useBack'
 import { useLiveVoice } from '../hooks/useLiveVoice'
+import { usePhone } from '../hooks/usePhone'
 import { useRecorder } from '../hooks/useRecorder'
 import Aura from './Aura'
 import LiveCard from './LiveCard'
@@ -35,6 +37,7 @@ export default function EntryInput({ mode, onSubmitted }: EntryInputProps) {
   const [action, setAction] = useState<LiveAction | null>(null)
   const [answering, setAnswering] = useState(false)
   const recorder = useRecorder()
+  const phone = usePhone()
   const live = useLiveVoice({
     onUtterance: async (blob, setPhase) => {
       const response = await submitLive(blob, mode)
@@ -43,6 +46,8 @@ export default function EntryInput({ mode, onSubmitted }: EntryInputProps) {
       await onSubmitted(response, response.transcript, { live: true })
     },
   })
+
+  useBack(phone && live.active, live.stop)
 
   async function startLive() {
     setAction(null)
@@ -104,7 +109,7 @@ export default function EntryInput({ mode, onSubmitted }: EntryInputProps) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="entry-input">
+    <form onSubmit={handleSubmit} className={`entry-input${live.active ? ' talking' : ''}${text.trim() ? ' has-text' : ''}`}>
       {live.active ? (
         <div className="live-panel">
           <Aura state={live.muted && live.state === 'listening' ? 'off' : live.state} level={live.level} />
@@ -121,8 +126,9 @@ export default function EntryInput({ mode, onSubmitted }: EntryInputProps) {
         <textarea
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="How did your day go? (English / Tamil / Hindi / Tanglish / Hinglish)"
-          rows={window.innerWidth < 560 ? 2 : 3}
+          placeholder={phone ? 'How did your day go?' : 'How did your day go? (English / Tamil / Hindi / Tanglish / Hinglish)'}
+          aria-label="Tell HealAura about your day"
+          rows={phone ? 1 : 3}
           disabled={busy || recorder.recording}
         />
       )}
@@ -163,7 +169,7 @@ export default function EntryInput({ mode, onSubmitted }: EntryInputProps) {
               </>
             ) : (
               <>
-                <AudioLines size={16} aria-hidden="true" /> Live talk
+                <AudioLines size={16} aria-hidden="true" /> {phone ? 'Live' : 'Live talk'}
               </>
             )}
           </button>
@@ -171,7 +177,7 @@ export default function EntryInput({ mode, onSubmitted }: EntryInputProps) {
         {recorder.supported && !live.active && (
           <button
             type="button"
-            className={`mic${recorder.recording ? ' recording' : ''}`}
+            className={`mic record${recorder.recording ? ' recording' : ''}`}
             onClick={handleMic}
             disabled={busy}
             aria-label={recorder.recording ? 'Stop recording' : 'Record your entry'}
@@ -179,21 +185,26 @@ export default function EntryInput({ mode, onSubmitted }: EntryInputProps) {
           >
             {recorder.recording ? (
               <>
-                <Square size={14} aria-hidden="true" /> Stop
+                <Square size={14} aria-hidden="true" /> {!phone && 'Stop'}
               </>
             ) : (
               <>
-                <Mic size={16} aria-hidden="true" /> Talk
+                <Mic size={phone ? 21 : 16} aria-hidden="true" /> {!phone && 'Talk'}
               </>
             )}
           </button>
         )}
         {!live.active && (
-          <button type="submit" disabled={busy || recorder.recording || !text.trim()}>
-            {busy ? 'Listening…' : 'Tell'}
+          <button type="submit" disabled={busy || recorder.recording || !text.trim()} aria-label={phone ? 'Send' : undefined}>
+            {phone ? <SendHorizontal size={20} aria-hidden="true" /> : busy ? 'Listening…' : 'Tell'}
           </button>
         )}
       </div>
+      {phone && busy && (
+        <p className="muted small" role="status">
+          Listening…
+        </p>
+      )}
       {recorder.recording && <p className="muted recording-hint">Recording… tap stop when done.</p>}
       {live.active && (
         <p className="muted small live-privacy">

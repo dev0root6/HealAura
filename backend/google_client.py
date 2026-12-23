@@ -224,21 +224,20 @@ async def _calendar_id(connection: dict) -> str:
     return made["id"]
 
 
-async def _put_event(connection: dict, event_id: str, body: dict) -> None:
+async def _put_event(connection: dict, event_id: str, body: dict) -> dict:
     """Create or replace an event under our own id, so a retry can't add it twice."""
     for attempt in range(2):
         base = f"/calendar/v3/calendars/{quote(await _calendar_id(connection), safe='')}/events"
         try:
-            await _call(connection, "POST", base, json={**body, "id": event_id})
-            return
+            return await _call(connection, "POST", base, json={**body, "id": event_id})
         except GoogleError as exc:
             if exc.status == 409:  # already there, or deleted earlier: overwrite and bring back
-                await _call(connection, "PUT", f"{base}/{event_id}", json={**body, "status": "confirmed"})
-                return
+                return await _call(connection, "PUT", f"{base}/{event_id}", json={**body, "status": "confirmed"})
             if exc.status in (404, 410) and attempt == 0:  # they deleted the calendar; make a new one
                 connection["calendar_id"] = None
                 continue
             raise
+    raise GoogleError("Could not write to the calendar")
 
 
 async def _delete_event(connection: dict, event_id: str) -> None:
@@ -272,7 +271,9 @@ async def sync_event(user_id: UUID, entry: EntryOut) -> str:
     """Put a reminder in the calendar: "added", "off" (not connected) or "failed"."""
     try:
         connection = await _connection(user_id, "calendar")
-        await _put_event(connection, entry.id.hex, event_body(entry.event_title, entry.event_date, entry.event_time))
+        event = await _put_event(
+            connection, entry.id.hex, event_body(entry.event_title, entry.event_date, entry.event_time)
+        )
     except NotConnected:
         await db.set_calendar_synced(entry.id, False)
         return "off"
@@ -280,7 +281,8 @@ async def sync_event(user_id: UUID, entry: EntryOut) -> str:
         logger.warning("Calendar sync failed: %s", exc)
         await db.set_calendar_synced(entry.id, False)
         return "failed"
-    await db.set_calendar_synced(entry.id, True)
+    link = event.get("htmlLink") or ""
+    await db.set_calendar_synced(entry.id, True, link if link.startswith("https://") else None)
     return "added"
 
 

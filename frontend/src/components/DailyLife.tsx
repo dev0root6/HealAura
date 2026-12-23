@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { CalendarClock, ChevronLeft, ChevronRight, NotebookPen, RefreshCw, Sparkle } from 'lucide-react'
 import { getDayPage } from '../api'
 import DiaryExport from './DiaryExport'
+import WeekReflection from './WeekReflection'
 import type { DayResponse } from '../api'
 
 interface DailyLifeProps {
@@ -154,6 +155,7 @@ export default function DailyLife({ onWrite }: DailyLifeProps) {
           </footer>
         </article>
       )}
+      {!loading && <WeekReflection />}
       {!loading && page && <DiaryExport />}
     </section>
   )

@@ -26,7 +26,7 @@ export default function LiveCard({ action, busy, onAnswer, onClose }: LiveCardPr
               {kind === 'saved' ? `Saved to ${place.list_name}: ` : ''}
               {title ?? 'Which place?'}
             </strong>
-            {title && <span>{place.on_map ? place.area : 'Not found on the map'}</span>}
+            {title && <span>{place.on_map ? place.area : (place.area ?? 'Opens in Google Maps')}</span>}
             {kind === 'saved' && <span className="muted small">See it in My places</span>}
           </>
         )}
@@ -39,8 +39,18 @@ export default function LiveCard({ action, busy, onAnswer, onClose }: LiveCardPr
         {!place && kind === 'saved' && (
           <>
             <strong>Reminder saved: {title}</strong>
-            <span>{when}</span>
-            {action.calendar === 'added' && <span className="muted small">Also in your Google Calendar</span>}
+            {when && <span>{when}</span>}
+            {action.calendar === 'added' &&
+              (action.calendar_link ? (
+                <a className="small" href={action.calendar_link} target="_blank" rel="noreferrer">
+                  Open in Google Calendar
+                </a>
+              ) : (
+                <span className="muted small">In your “HealAura” Google calendar</span>
+              ))}
+            {action.calendar === 'off' && (
+              <span className="muted small">Connect Google in Profile to see it in your calendar too.</span>
+            )}
             {action.calendar === 'failed' && (
               <span className="muted small">
                 Google Calendar didn't respond. You can add it from Reminders below.
@@ -77,9 +87,16 @@ export default function LiveCard({ action, busy, onAnswer, onClose }: LiveCardPr
           </button>
         </div>
       ) : (
-        <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
-          <X size={16} />
-        </button>
+        <div className="live-card-actions">
+          {action.can_undo && (
+            <button type="button" className="ghost" disabled={busy} onClick={() => onAnswer(false)}>
+              Undo
+            </button>
+          )}
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
+            <X size={16} />
+          </button>
+        </div>
       )}
     </div>
   )

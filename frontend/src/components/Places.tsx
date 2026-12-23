@@ -67,7 +67,7 @@ function PinMap({ places, selected, onSelect }: { places: Place[]; selected: str
 export default function Places() {
   const [places, setPlaces] = useState<Place[] | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
-  const [view, setView] = useState<'osm' | 'google'>('osm')
+  const [view, setView] = useState<'osm' | 'google'>('google')
   const [removing, setRemoving] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -100,8 +100,8 @@ export default function Places() {
           <div className="chat-options" role="radiogroup" aria-label="Map">
             {(
               [
-                ['osm', 'OpenStreetMap'],
                 ['google', 'Google Maps'],
+                ['osm', 'All pins'],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -151,7 +151,7 @@ export default function Places() {
               {p.mood && <span className={`tag sentiment-${p.mood}`}>{p.mood}</span>}
               {p.lat === null && (
                 <span className="muted small">
-                  <MapPinOff size={13} aria-hidden="true" className="inline-icon" /> Not on the map
+                  <MapPinOff size={13} aria-hidden="true" className="inline-icon" /> Google Maps only
                 </span>
               )}
               <span className="muted small">

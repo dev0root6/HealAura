@@ -19,7 +19,7 @@ NOMINATIM_URL = os.getenv("NOMINATIM_URL", "https://nominatim.openstreetmap.org"
 PHOTON_URL = os.getenv("PHOTON_URL", "https://photon.komoot.io")
 # Nominatim refuses clients that don't name themselves.
 USER_AGENT = os.getenv("PLACE_SEARCH_USER_AGENT", "student-journal-app/1.0")
-HOME_COUNTRY = os.getenv("PLACE_HOME_COUNTRY", "in")  # searched first when no city is given
+HOME_COUNTRY = os.getenv("PLACE_HOME_COUNTRY", "in")  # searched first
 TIMEOUT = 5.0
 
 _lock = asyncio.Lock()
@@ -87,13 +87,16 @@ async def find(name: str, area: Optional[str]) -> Optional[dict]:
 
 
 async def _search(name: str, area: Optional[str]) -> Optional[dict]:
+    if area and area.lower() == name.lower():
+        area = None
     query = f"{name}, {area}" if area else name
     headers = {"User-Agent": USER_AGENT, "Accept-Language": "en"}
     async with httpx.AsyncClient(timeout=TIMEOUT, headers=headers) as client:
         try:
-            if area:
-                return await _nominatim(client, query, None)
-            return await _nominatim(client, query, HOME_COUNTRY) or await _nominatim(client, query, None)
+            found = await _nominatim(client, query, HOME_COUNTRY) or await _nominatim(client, query, None)
+            if not found and area:  # the city may have been misheard; the reply names the one found
+                found = await _nominatim(client, name, HOME_COUNTRY)
+            return found
         except (httpx.HTTPError, KeyError, ValueError, IndexError) as exc:
             logger.warning("Nominatim failed (%s), trying Photon", type(exc).__name__)
         try:

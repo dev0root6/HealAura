@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { CalendarDays, Check, User } from 'lucide-react'
+import { CalendarDays, Check, Sparkles, User } from 'lucide-react'
 import { correctEntry } from '../api'
 import type { Entry } from '../api'
 import { isUnsure } from '../confidence'
@@ -22,6 +22,19 @@ const SENTIMENT_LABELS: Record<string, string> = {
   mixed: 'Mixed',
 }
 
+const TOPIC_LABELS: Record<string, string> = {
+  studies: 'Exams & studies',
+  placements: 'Placements & career',
+  family: 'Family',
+  friends: 'Friends',
+  relationship: 'Relationship',
+  sleep: 'Sleep',
+  health: 'Health',
+  money: 'Money',
+  other: 'Something else',
+}
+
+const TOPICS = Object.keys(TOPIC_LABELS)
 const TYPES = Object.keys(TYPE_LABELS)
 const SENTIMENTS = Object.keys(SENTIMENT_LABELS)
 
@@ -34,7 +47,7 @@ export default function EntryCard({ entry, onUpdated }: EntryCardProps) {
   const sentiment = entry.corrected_sentiment ?? entry.sentiment
   const unsure = isUnsure(entry)
 
-  async function apply(correction: { corrected_type?: string; corrected_sentiment?: string }) {
+  async function apply(correction: { corrected_type?: string; corrected_sentiment?: string; topic?: string }) {
     if (busy) return
     setBusy(true)
     setError(null)
@@ -57,6 +70,14 @@ export default function EntryCard({ entry, onUpdated }: EntryCardProps) {
         <span className={`tag sentiment-${sentiment}`}>
           {SENTIMENT_LABELS[sentiment] ?? sentiment}
         </span>
+        {entry.topic && entry.topic !== 'other' && (
+          <span className="tag">{TOPIC_LABELS[entry.topic] ?? entry.topic}</span>
+        )}
+        {entry.learned && (
+          <span className="tag" title="You corrected a similar line before, and this was read the same way">
+            <Sparkles size={13} aria-hidden="true" /> Learned from you
+          </span>
+        )}
         {entry.person && <span className="tag person"><User size={13} aria-hidden="true" /> {entry.person}</span>}
         {entry.event_date && (
           <span className="tag date">
@@ -95,6 +116,14 @@ export default function EntryCard({ entry, onUpdated }: EntryCardProps) {
                 onClick={() => apply({ corrected_sentiment: s })}
               >
                 {SENTIMENT_LABELS[s]}
+              </button>
+            ))}
+          </div>
+          <div className="correct-row">
+            <span className="correct-label">About</span>
+            {TOPICS.map((t) => (
+              <button key={t} type="button" disabled={busy || t === entry.topic} onClick={() => apply({ topic: t })}>
+                {TOPIC_LABELS[t]}
               </button>
             ))}
           </div>

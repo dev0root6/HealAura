@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 import db
 import email_client
 import emails
+import safety
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,8 @@ async def send_due_reminders(now: datetime | None = None) -> int:
         start, end = send_window(ev["event_date"], ev["event_time"])
         if not (start <= now < end):
             continue
+        if safety.matches_crisis_phrase(ev["segment_text"]):
+            continue  # never remind anyone of self-harm (entries from before these were kept out of events)
         # Claim it before sending, so overlapping runs can't email it twice.
         if not await db.claim_reminder(ev["id"]):
             continue

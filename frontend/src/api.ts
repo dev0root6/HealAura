@@ -1,3 +1,5 @@
+import { keepPlan } from './offlinePlan'
+
 export interface Entry {
   id: string
   raw_text: string
@@ -20,6 +22,12 @@ export interface Entry {
   event_title: string | null
   /** When this version was put in Google Calendar; null if it isn't there. */
   calendar_synced_at: string | null
+  /** Opens this event in Google Calendar. */
+  calendar_link: string | null
+  /** What it was about; null on entries from before topics existed. */
+  topic: string | null
+  /** Read the way the person corrected a similar line before. */
+  learned: boolean
   created_at: string
 }
 
@@ -120,7 +128,7 @@ export async function getEntries(date?: string): Promise<Entry[]> {
 }
 export async function correctEntry(
   id: string,
-  correction: { corrected_type?: string; corrected_sentiment?: string },
+  correction: { corrected_type?: string; corrected_sentiment?: string; topic?: string },
 ): Promise<Entry> {
   return request<Entry>(`${BASE}/entries/${id}`, {
     method: 'PATCH',
@@ -175,6 +183,8 @@ export interface LiveAction {
   title: string | null
   when: string | null
   calendar: CalendarResult | null
+  calendar_link: string | null
+  can_undo: boolean
   items: { title: string; when: string }[]
   counts: { good: number; hard: number; other: number } | null
   /** Set when this is about a place, not a reminder. */
@@ -251,6 +261,8 @@ export interface User {
   id: string
   username: string
   email: string | null
+  /** May review reported community messages. */
+  is_admin: boolean
   created_at: string
   preferred_name: string | null
   language: string | null
@@ -357,6 +369,7 @@ export async function logout(): Promise<void> {
     /* best effort */
   }
   setToken(null)
+  keepPlan(null)
 }
 
 export async function fetchMe(): Promise<User> {
@@ -674,4 +687,104 @@ export async function getDayPage(date?: string, refresh = false): Promise<DayRes
   if (refresh) params.set('refresh', 'true')
   const qs = params.toString()
   return request<DayResponse>(`${BASE}/entries/day${qs ? `?${qs}` : ''}`)
+}
+
+// --- check-ins, topics, the week, the PDF and the safety plan ---
+
+export type Felt = 'positive' | 'mixed' | 'negative'
+
+export interface Checkins {
+  /** Friends HealAura is asking to tell; empty when there is no question. */
+  friends: string[]
+  event: { id: string; title: string; event_date: string } | null
+}
+
+export async function getCheckins(): Promise<Checkins> {
+  return request<Checkins>(`${BASE}/entries/checkins`)
+}
+
+export async function answerFriendAsk(send: boolean): Promise<void> {
+  await request(`${BASE}/friends/ask`, { method: 'POST', body: JSON.stringify({ send }) })
+}
+
+export async function answerFollowUp(id: string, felt: Felt | null): Promise<{ before: string; after: Felt | null }> {
+  return request(`${BASE}/entries/${id}/followup`, { method: 'POST', body: JSON.stringify({ felt }) })
+}
+
+export interface Sources {
+  heavy_days: number
+  other_days: number
+  /** Whether there are enough heavy days to say anything. */
+  enough: boolean
+  needed: number
+  topics: { topic: string; label: string; heavy_days: number; other_days: number }[]
+  events: { title: string; event_date: string; before: string; after: string }[]
+  dreaded: number
+  went_better: number
+}
+
+export async function getSources(days: number): Promise<Sources> {
+  return request<Sources>(`${BASE}/entries/sources?days=${days}`)
+}
+
+export interface Week {
+  start: string
+  end: string
+  days_written: number
+  very_heavy: boolean
+  enough: boolean
+  summary: string | null
+  wins: string[]
+  topics: { label: string; days: number }[]
+  upcoming: { title: string; event_date: string; event_time: string | null }[]
+}
+
+export async function getWeek(): Promise<Week> {
+  return request<Week>(`${BASE}/entries/week`)
+}
+
+export async function getReport(days: number, topics: boolean): Promise<Blob> {
+  const resp = await fetch(`${BASE}/entries/report.pdf?days=${days}&topics=${topics}`, { headers: authHeaders() })
+  if (!resp.ok) throw new Error('The PDF couldn’t be made. Try again in a moment.')
+  return resp.blob()
+}
+
+export interface SafetyPlan {
+  signs: string[]
+  steps: string[]
+  people: { name: string; phone: string }[]
+  reasons: string[]
+}
+
+export async function getSafetyPlan(): Promise<SafetyPlan | null> {
+  return request<SafetyPlan | null>(`${BASE}/entries/safety-plan`)
+}
+
+export async function saveSafetyPlan(plan: SafetyPlan): Promise<SafetyPlan> {
+  return request<SafetyPlan>(`${BASE}/entries/safety-plan`, { method: 'PUT', body: JSON.stringify(plan) })
+}
+
+// --- community reports ---
+
+export type ReportReason = 'hurtful' | 'unsafe' | 'spam' | 'worried'
+
+export interface ReportedMessage {
+  id: string
+  handle: string
+  content: string
+  channel: string | null
+  hidden: boolean
+  reasons: ReportReason[]
+}
+
+export async function reportMessage(id: string, reason: ReportReason): Promise<{ hidden_for_you: boolean }> {
+  return request(`${BASE}/community/messages/${id}/report`, { method: 'POST', body: JSON.stringify({ reason }) })
+}
+
+export async function getReports(): Promise<ReportedMessage[]> {
+  return request<ReportedMessage[]>(`${BASE}/community/reports`)
+}
+
+export async function reviewReport(id: string, keep: boolean): Promise<void> {
+  await request(`${BASE}/community/reports/${id}`, { method: 'POST', body: JSON.stringify({ keep }) })
 }
