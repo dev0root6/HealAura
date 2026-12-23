@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { TrendingDown, TrendingUp } from 'lucide-react'
 import { getTrends } from '../api'
+import ShareReport from './ShareReport'
+import StressSources from './StressSources'
 import type { DayTrend, Trends as TrendsData } from '../api'
 
 type Sentiment = 'positive' | 'neutral' | 'mixed' | 'negative'
@@ -21,7 +23,7 @@ const RANGES = [14, 30, 90]
 // Chart geometry in CSS pixels: the width follows the container (see
 // useWidth) so axis text stays readable on phones instead of being scaled down.
 const H = 180
-const PAD = { top: 10, right: 8, bottom: 22, left: 30 }
+const PAD = { top: 10, right: 8, bottom: 22, left: 38 }
 const GAP = 2 // surface gap between stacked segments
 
 function shortDate(iso: string): string {
@@ -308,6 +310,9 @@ export default function Trends() {
             </p>
             <HeavinessLine days={days} />
           </div>
+
+          <StressSources range={range} />
+          <ShareReport range={range} />
 
           <details className="panel glass">
             <summary>Show as a table</summary>

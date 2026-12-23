@@ -1,10 +1,15 @@
+import runtime  # first: sets the timezone on Vercel
+
 import asyncio
 import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+import backups
 import db
+import elevenlabs_client
+import google_client
 import groq_client
 import sarvam_client
 import scheduler
@@ -31,15 +36,20 @@ async def lifespan(_app: FastAPI):
         await db.init_db()
     except Exception:
         logger.exception("Database init failed")
-    background = [
-        asyncio.create_task(_purge_community_forever()),
-        asyncio.create_task(scheduler.run_forever()),  # event reminder emails
-    ]
+    background = []
+    if not runtime.ON_VERCEL:  # there, routes/jobs.py runs these on a schedule
+        background = [
+            asyncio.create_task(_purge_community_forever()),
+            asyncio.create_task(scheduler.run_forever()),  # event reminder emails
+            asyncio.create_task(backups.run_forever()),  # diary copies to Google Drive
+        ]
     yield
     for task in background:
         task.cancel()
     await sarvam_client.close_client()
     await groq_client.close_client()
+    await elevenlabs_client.close_client()
+    await google_client.close_client()
     await db.close_pool()
 
 
@@ -60,11 +70,21 @@ from routes.community import router as community_router  # noqa: E402
 from routes.entries import router as entries_router  # noqa: E402
 from routes.events import router as events_router  # noqa: E402
 from routes.friends import router as friends_router  # noqa: E402
+from routes.google import router as google_router  # noqa: E402
+from routes.insights import router as insights_router  # noqa: E402
+from routes.jobs import router as jobs_router  # noqa: E402
+from routes.live import router as live_router  # noqa: E402
+from routes.places import router as places_router  # noqa: E402
 from routes.support import router as support_router  # noqa: E402
 
 app.include_router(auth_router)
 app.include_router(entries_router)
+app.include_router(insights_router)
 app.include_router(events_router)
 app.include_router(support_router)
 app.include_router(community_router)
 app.include_router(friends_router)
+app.include_router(jobs_router)
+app.include_router(google_router)
+app.include_router(live_router)
+app.include_router(places_router)

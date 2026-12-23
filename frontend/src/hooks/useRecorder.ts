@@ -3,6 +3,9 @@ import { useCallback, useRef, useState } from 'react'
 /** MIME types MediaRecorder might give us, best first. Sarvam accepts all three. */
 const PREFERRED_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']
 
+/** Clear for speech, and keeps ~15 minutes under Vercel's 4.5 MB upload limit. */
+export const SPEECH_BITRATE = 32_000
+
 function pickMimeType(): string | undefined {
   if (typeof MediaRecorder === 'undefined') return undefined
   return PREFERRED_TYPES.find((t) => MediaRecorder.isTypeSupported(t))
@@ -35,7 +38,10 @@ export function useRecorder(): Recorder {
     setError(null)
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const recorder = new MediaRecorder(stream, { mimeType: pickMimeType() })
+      const recorder = new MediaRecorder(stream, {
+        mimeType: pickMimeType(),
+        audioBitsPerSecond: SPEECH_BITRATE,
+      })
       chunksRef.current = []
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) chunksRef.current.push(e.data)

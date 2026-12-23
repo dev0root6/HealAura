@@ -75,7 +75,7 @@ def _raise_for_speech_error(exc: httpx.HTTPError, what: str) -> RuntimeError:
         return RuntimeError(
             f"Sarvam {what} error {exc.response.status_code}: {exc.response.text[:500]}"
         )
-    return RuntimeError(f"Sarvam {what} request failed: {exc}")
+    return RuntimeError(f"Sarvam {what} request failed: {exc!r}")
 
 
 async def chat_completion(
@@ -130,8 +130,12 @@ async def transcribe(
     filename: str = "entry.webm",
     content_type: str = "audio/webm",
     language_code: str = "unknown",
+    timeout: Optional[float] = None,
 ) -> tuple[str, Optional[str]]:
-    """Transcribe recorded audio. Returns (transcript, detected_language_code)."""
+    """Transcribe recorded audio. Returns (transcript, detected_language_code).
+
+    `timeout` is the total number of seconds to wait; by default the client's own.
+    """
     # Sarvam matches the full Content-Type against an allow-list, so a browser
     # value like "audio/webm;codecs=opus" is rejected even though "audio/webm"
     # is allowed. Drop any parameters and keep just the media type.
@@ -147,6 +151,7 @@ async def transcribe(
             files={"file": (filename, audio, content_type)},
             data=data,
             headers=_speech_headers(),
+            timeout=timeout or httpx.USE_CLIENT_DEFAULT,
         )
         resp.raise_for_status()
     except httpx.HTTPError as exc:
@@ -166,6 +171,7 @@ async def synthesize(
     language_code: Optional[str] = None,
     speaker: Optional[str] = None,
     pace: Optional[float] = None,
+    timeout: Optional[float] = None,
 ) -> bytes:
     """Render text as speech, returning raw audio bytes (WAV)."""
     language = language_code if language_code in TTS_LANGUAGES else DEFAULT_TTS_LANGUAGE
@@ -180,7 +186,10 @@ async def synthesize(
 
     try:
         resp = await get_speech_client().post(
-            "/text-to-speech", json=payload, headers=_speech_headers()
+            "/text-to-speech",
+            json=payload,
+            headers=_speech_headers(),
+            timeout=timeout or httpx.USE_CLIENT_DEFAULT,
         )
         resp.raise_for_status()
     except httpx.HTTPError as exc:

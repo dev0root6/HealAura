@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.vercel.healaura",
+      "sha256_cert_fingerprints": ["5B:CA:F9:DC:37:B7:D9:49:09:AA:B8:21:C4:C7:3E:7C:8A:2B:82:75:F9:21:C0:E9:AF:95:40:7C:68:34:06:DE"]
+    }
+  }
+]

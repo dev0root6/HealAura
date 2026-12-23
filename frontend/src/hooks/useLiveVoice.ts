@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { SPEECH_BITRATE } from './useRecorder'
 
 /** MIME types MediaRecorder might give us, best first. Sarvam accepts all of them. */
 const PREFERRED_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']
@@ -28,6 +29,7 @@ export function useLiveVoice({ onUtterance }: Options) {
   const [state, setState] = useState<LiveState>('off')
   const [error, setError] = useState<string | null>(null)
   const [level, setLevel] = useState(0)
+  const [muted, setMuted] = useState(false)
 
   const streamRef = useRef<MediaStream | null>(null)
   const ctxRef = useRef<AudioContext | null>(null)
@@ -47,7 +49,7 @@ export function useLiveVoice({ onUtterance }: Options) {
   const startRecorder = useCallback(() => {
     const stream = streamRef.current
     if (!stream) return
-    const rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+    const rec = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: SPEECH_BITRATE })
     chunksRef.current = []
     rec.ondataavailable = (e) => {
       if (e.data.size > 0) chunksRef.current.push(e.data)
@@ -81,7 +83,19 @@ export function useLiveVoice({ onUtterance }: Options) {
     ctxRef.current = null
     busyRef.current = false
     setLevel(0)
+    setMuted(false)
     setState('off')
+  }, [])
+
+  /**
+   * Turn the mic off without ending the conversation. The browser then delivers
+   * silence, so anything said before muting is still sent after the usual pause.
+   */
+  const toggleMute = useCallback(() => {
+    const track = streamRef.current?.getAudioTracks()[0]
+    if (!track) return
+    track.enabled = !track.enabled
+    setMuted(!track.enabled)
   }, [])
 
   const start = useCallback(async () => {
@@ -185,6 +199,8 @@ export function useLiveVoice({ onUtterance }: Options) {
     state,
     active: state !== 'off',
     level,
+    muted,
+    toggleMute,
     error,
     supported: typeof MediaRecorder !== 'undefined' && !!navigator.mediaDevices,
     start,

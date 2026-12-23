@@ -9,20 +9,22 @@ It stays out of live conversations between people unless asked.
 
 Guard rails: a global rate cap, it never replies to itself, and any Groq failure
 just means no reply.
+
+Replies are written while a request is open, never as leftover background work,
+which Vercel can cut off: crisis replies inside the post itself, the rest in the
+follow-up request the app makes after posting.
 """
 
 import asyncio
 import logging
 import os
 import random
-import time
-from collections import deque
 from typing import Optional
 
 import db
 import groq_client
 import safety
-from community_hub import AI_ALIAS, hub
+from community_hub import AI_ALIAS, hub, mentions
 from models import CommunityMessageOut
 
 logger = logging.getLogger(__name__)
@@ -61,28 +63,40 @@ with @their_alias:
   or 112 if they are in immediate danger.
 - No advice beyond reaching out, no lecturing. Plain text only."""
 
-_recent_replies: deque[float] = deque()
-_tasks: set[asyncio.Task] = set()
-
-
-def _budget_ok() -> bool:
-    now = time.monotonic()
-    while _recent_replies and now - _recent_replies[0] > _WINDOW_SECONDS:
-        _recent_replies.popleft()
-    return len(_recent_replies) < _MAX_REPLIES_PER_WINDOW
-
-
 def _clean(text: str) -> Optional[str]:
     text = text.strip().strip('"').strip()
     return text[:600] or None
 
 
-async def _reply(post: CommunityMessageOut, crisis: bool, delay: float) -> None:
-    await asyncio.sleep(delay)
-    if not _budget_ok():
+async def respond(post: CommunityMessageOut) -> None:
+    """Decide whether HealAura replies to a person's post, and if so reply. Never raises.
+
+    Takes as long as a natural pause, up to ~35 seconds. Each post is considered once.
+    """
+    if not (ENABLED and groq_client.available()) or post.is_bot or post.channel_id is None:
+        return
+    crisis = safety.matches_crisis_phrase(post.content)
+    asked = any(a.lower() == AI_ALIAS.lower() for a in mentions(post.content))
+    try:
+        if not await db.claim_ai_reply(post.id):
+            return
+        if not (crisis or asked):
+            if random.random() >= _QUIET_REPLY_CHANCE:
+                return
+            await asyncio.sleep(random.uniform(*_QUIET_DELAY))
+            if await db.recent_human_handles(post.channel_id, _CONVERSATION_MINUTES) - {post.handle}:
+                return
+        elif not crisis:
+            await asyncio.sleep(random.uniform(*_ASKED_DELAY))
+        await _reply(post, crisis)
+    except Exception as exc:
+        logger.warning("HealAura could not reply: %s", exc)
+
+
+async def _reply(post: CommunityMessageOut, crisis: bool) -> None:
+    if await db.bot_replies_since(_WINDOW_SECONDS) >= _MAX_REPLIES_PER_WINDOW:
         logger.info("HealAura reply skipped (rate cap)")
         return
-    _recent_replies.append(time.monotonic())
 
     recent = await db.fetch_community_messages(post.channel_id, limit=10)
     context = "\n".join(f"{m.handle}: {m.content}" for m in recent if m.id != post.id and m.content)
@@ -90,36 +104,14 @@ async def _reply(post: CommunityMessageOut, crisis: bool, delay: float) -> None:
         (f"Recent messages in the channel:\n{context}\n\n" if context else "")
         + f"Reply to this message from @{post.handle}:\n{post.content or '(shared an image)'}"
     )
-    try:
-        text = _clean(
-            await groq_client.chat(
-                _CRISIS_SYSTEM if crisis else _SYSTEM, prompt, temperature=0.6 if crisis else 0.8
-            )
+    text = _clean(
+        await groq_client.chat(
+            _CRISIS_SYSTEM if crisis else _SYSTEM, prompt, temperature=0.6 if crisis else 0.8
         )
-    except RuntimeError as exc:
-        logger.warning("HealAura could not reply: %s", exc)
-        return
+    )
     if text:
         reply = await db.insert_community_message(
             post.channel_id, AI_ALIAS, text, is_bot=True, reply_to=post.id
         )
         await hub.broadcast({"type": "message", "message": reply.model_dump(mode="json")})
 
-
-def respond_later(post: CommunityMessageOut, *, asked: bool = False) -> None:
-    """Decide (in the background) whether HealAura replies to a person's post."""
-    if not (ENABLED and groq_client.available()) or post.is_bot or post.channel_id is None:
-        return
-    task = asyncio.create_task(_plan(post, asked))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
-
-
-async def _plan(post: CommunityMessageOut, asked: bool) -> None:
-    crisis = safety.matches_crisis_phrase(post.content)
-    if asked or crisis:
-        await _reply(post, crisis, random.uniform(*_ASKED_DELAY))
-        return
-    others = await db.recent_human_handles(post.channel_id, _CONVERSATION_MINUTES) - {post.handle}
-    if not others and random.random() < _QUIET_REPLY_CHANCE:
-        await _reply(post, False, random.uniform(*_QUIET_DELAY))

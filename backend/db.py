@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import os
 import socket
@@ -5,11 +6,12 @@ from datetime import date, time
 from typing import Optional
 from urllib.parse import urlsplit
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import asyncpg
 from dotenv import load_dotenv
 
-from models import ChannelOut, CommunityMessageOut, EntryOut, FriendOut, MessageOut, Segment, UserOut
+from models import ChannelOut, CommunityMessageOut, EntryOut, FriendOut, MessageOut, PlaceOut, Segment, UserOut
 
 load_dotenv()
 
@@ -112,9 +114,23 @@ CREATE TABLE IF NOT EXISTS email_verifications (
     signup_token_expires_at TIMESTAMPTZ
 );
 
+-- One pending "forgot password" code per account. Separate from sign-up codes,
+-- so a code sent for one purpose can never be used for the other.
+CREATE TABLE IF NOT EXISTS password_resets (
+    user_id UUID PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    attempts SMALLINT NOT NULL DEFAULT 0,
+    expires_at TIMESTAMPTZ NOT NULL,
+    sent_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    day_started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    sent_today SMALLINT NOT NULL DEFAULT 1
+);
+
 -- Community companions: AI-written replies, shown with an AI label.
 ALTER TABLE community_messages ADD COLUMN IF NOT EXISTS is_bot BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE community_messages ADD COLUMN IF NOT EXISTS reply_to UUID REFERENCES community_messages (id) ON DELETE SET NULL;
+-- When HealAura decided whether to reply to a post (once per post).
+ALTER TABLE community_messages ADD COLUMN IF NOT EXISTS ai_considered_at TIMESTAMPTZ;
 
 -- When the email reminder for an event went out (once per event).
 ALTER TABLE entries ADD COLUMN IF NOT EXISTS reminder_sent_at TIMESTAMPTZ;
@@ -196,23 +212,156 @@ CREATE TABLE IF NOT EXISTS community_images (
 ALTER TABLE community_messages ADD COLUMN IF NOT EXISTS image_id UUID REFERENCES community_images (id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS entries_user_idx ON entries (user_id);
 CREATE INDEX IF NOT EXISTS messages_user_idx ON messages (user_id);
+
+-- Open community sockets across all API instances. Rows not refreshed recently
+-- belong to an instance that went away (see PRESENCE_TTL_SECONDS).
+CREATE TABLE IF NOT EXISTS community_presence (
+    conn_id UUID PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    handle TEXT NOT NULL,
+    channel_id TEXT,
+    seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Reminders: a short neutral name (the journal text stays in segment_text), removed
+-- without deleting the journal entry, and whether Google Calendar has this version.
+ALTER TABLE entries ADD COLUMN IF NOT EXISTS event_title TEXT;
+ALTER TABLE entries ADD COLUMN IF NOT EXISTS event_dismissed BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE entries ADD COLUMN IF NOT EXISTS calendar_synced_at TIMESTAMPTZ;
+ALTER TABLE entries ADD COLUMN IF NOT EXISTS calendar_link TEXT;
+
+-- Live talk: a reminder read back to the person, waiting for their yes.
+CREATE TABLE IF NOT EXISTS pending_actions (
+    user_id UUID PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    payload TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Places they asked to remember. No position when the map didn't know the name.
+CREATE TABLE IF NOT EXISTS places (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    area TEXT,
+    lat DOUBLE PRECISION,
+    lon DOUBLE PRECISION,
+    osm_ref TEXT,
+    list_name TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    mood TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (user_id, osm_ref)
+);
+
+-- Sign in with Google: which Google identity belongs to which account.
+CREATE TABLE IF NOT EXISTS google_identities (
+    google_sub TEXT PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- A trip to Google's consent page and back, tied to the browser that started it.
+-- purpose 'session' is the last step of sign-in: a one-time code for the app.
+CREATE TABLE IF NOT EXISTS google_flows (
+    token_hash TEXT PRIMARY KEY,
+    browser_hash TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    user_id UUID REFERENCES users (id) ON DELETE CASCADE,
+    code_verifier TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Optional Google access (Calendar, Drive), separate from sign-in. The refresh
+-- token is encrypted, and NULL once Google says the person must reconnect.
+CREATE TABLE IF NOT EXISTS google_connections (
+    user_id UUID PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    google_sub TEXT NOT NULL,
+    google_email TEXT NOT NULL,
+    refresh_token TEXT,
+    scopes TEXT[] NOT NULL DEFAULT '{}',
+    calendar_id TEXT,
+    diary_file_id TEXT,
+    routines TEXT NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- Automatic diary backup to Drive: 'daily', 'weekly', 'monthly', or NULL for off.
+ALTER TABLE google_connections ADD COLUMN IF NOT EXISTS backup_every TEXT;
+ALTER TABLE google_connections ADD COLUMN IF NOT EXISTS backup_last_at TIMESTAMPTZ;
+ALTER TABLE google_connections ADD COLUMN IF NOT EXISTS backup_tried_at TIMESTAMPTZ;
+ALTER TABLE google_connections ADD COLUMN IF NOT EXISTS backup_problem TEXT;
+
+-- What a moment was about (models.TOPICS), and whether an earlier correction shaped the reading.
+ALTER TABLE entries ADD COLUMN IF NOT EXISTS topic TEXT;
+ALTER TABLE entries ADD COLUMN IF NOT EXISTS learned BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- "How did it go?" after an event: when it was answered (or waved away), and the answer.
+ALTER TABLE entries ADD COLUMN IF NOT EXISTS followed_up_at TIMESTAMPTZ;
+ALTER TABLE entries ADD COLUMN IF NOT EXISTS felt_after TEXT;
+
+-- Waiting for the person's yes before their friends are emailed. No answer means no email.
+CREATE TABLE IF NOT EXISTS friend_asks (
+    user_id UUID PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Community moderation. Reports disappear with their message after 24 hours.
+ALTER TABLE community_messages ADD COLUMN IF NOT EXISTS hidden_at TIMESTAMPTZ;
+ALTER TABLE community_messages ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS community_reports (
+    message_id UUID NOT NULL REFERENCES community_messages (id) ON DELETE CASCADE,
+    reporter_id UUID NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    reason TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (message_id, reporter_id)
+);
+
+CREATE TABLE IF NOT EXISTS safety_plans (
+    user_id UUID PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    plan TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- The latest weekly reflection, rewritten only when there is something new.
+CREATE TABLE IF NOT EXISTS week_reflections (
+    user_id UUID PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    wins TEXT[] NOT NULL DEFAULT '{}'
+);
 """
+# Lets every start after the first skip the DDL above (Vercel starts instances often).
+_SCHEMA_HASH = hashlib.sha256(SCHEMA_SQL.encode()).hexdigest()
+_SCHEMA_LOCK = 4825001
+
+PRESENCE_TTL_SECONDS = 60
 
 
-def _connect_url() -> str:
-    """DATABASE_URL, pinned to the host's IPv4 address when NEON_FORCE_IPV4 is set.
+# The students' day, not UTC's. Written into each query because Neon's pooled
+# endpoint ignores a time zone set on the connection. ZoneInfo rejects anything
+# that isn't a real zone name, so it is safe to put in SQL.
+_ZONE = ZoneInfo(os.getenv("REMINDER_TIMEZONE", "Asia/Kolkata")).key
+_DAY = f"(created_at AT TIME ZONE '{_ZONE}')::date"
+_TODAY = f"(now() AT TIME ZONE '{_ZONE}')::date"
+
+
+def _connect_url(direct: bool = False) -> str:
+    """DATABASE_URL, optionally bypassing Neon's pooler, and pinned to the host's IPv4 address when NEON_FORCE_IPV4 is set.
 
     Some networks hand out an IPv6 route that doesn't actually carry traffic, so
     connecting by hostname hangs. Connecting by IP drops TLS SNI, which Neon uses
     to pick the endpoint, so the endpoint id is passed as a connection option.
     """
+    url = DATABASE_URL
+    if direct:
+        host = urlsplit(url).hostname
+        url = url.replace(host, host.replace("-pooler", "", 1), 1)
     if os.getenv("NEON_FORCE_IPV4", "").lower() not in ("1", "true", "yes"):
-        return DATABASE_URL
-    host = urlsplit(DATABASE_URL).hostname
+        return url
+    host = urlsplit(url).hostname
     ip = socket.getaddrinfo(host, 5432, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
     endpoint = host.split(".")[0].removesuffix("-pooler")
-    sep = "&" if "?" in DATABASE_URL else "?"
-    return DATABASE_URL.replace(host, ip, 1) + f"{sep}options=endpoint%3D{endpoint}"
+    sep = "&" if "?" in url else "?"
+    return url.replace(host, ip, 1) + f"{sep}options=endpoint%3D{endpoint}"
 
 
 async def get_pool() -> asyncpg.Pool:
@@ -225,7 +374,7 @@ async def get_pool() -> asyncpg.Pool:
         # so cached prepared statements go stale after a schema change (e.g. a new
         # column) and fail with InvalidCachedStatementError.
         _pool = await asyncpg.create_pool(
-            _connect_url(), min_size=1, max_size=10, statement_cache_size=0
+            _connect_url(), min_size=1, max_size=10, statement_cache_size=0,
         )
     return _pool
 
@@ -234,7 +383,14 @@ async def init_db() -> None:
     """Create the connection pool and ensure tables. Accounts come from sign-up."""
     pool = await get_pool()
     async with pool.acquire() as conn:
-        await conn.execute(SCHEMA_SQL)
+        async with conn.transaction():
+            # One instance at a time; the lock is released at commit.
+            await conn.execute(f"SELECT pg_advisory_xact_lock({_SCHEMA_LOCK})")
+            await conn.execute("CREATE TABLE IF NOT EXISTS schema_state (hash TEXT NOT NULL)")
+            if await conn.fetchval("SELECT hash FROM schema_state") != _SCHEMA_HASH:
+                await conn.execute(SCHEMA_SQL)
+                await conn.execute("DELETE FROM schema_state")
+                await conn.execute("INSERT INTO schema_state (hash) VALUES ($1)", _SCHEMA_HASH)
     logger.info("Database ready")
 
 
@@ -271,9 +427,9 @@ async def insert_segments(
                     INSERT INTO entries (
                         user_id, raw_text, segment_text, entry_type, sentiment,
                         event_date, event_time, person, ai_confidence,
-                        is_fallback, message_id
+                        is_fallback, message_id, topic, learned
                     )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
                     RETURNING *
                     """,
                     user_id,
@@ -287,6 +443,8 @@ async def insert_segments(
                     seg.ai_confidence,
                     is_fallback,
                     message_id,
+                    seg.topic,
+                    seg.learned,
                 )
                 rows.append(EntryOut.model_validate(dict(row)))
     return rows
@@ -296,9 +454,9 @@ async def fetch_entries_by_date(user_id: UUID, day: date) -> list[EntryOut]:
     pool = await get_pool()
     async with pool.acquire() as conn:
         result = await conn.fetch(
-            """
+            f"""
             SELECT * FROM entries
-            WHERE user_id = $1 AND created_at::date = $2::date
+            WHERE user_id = $1 AND {_DAY} = $2::date
             ORDER BY created_at ASC
             """,
             user_id,
@@ -311,12 +469,13 @@ async def fetch_upcoming_events(user_id: UUID) -> list[EntryOut]:
     pool = await get_pool()
     async with pool.acquire() as conn:
         result = await conn.fetch(
-            """
+            f"""
             SELECT * FROM entries
             WHERE user_id = $1
               AND COALESCE(corrected_type, entry_type) = 'event'
               AND event_date IS NOT NULL
-              AND event_date >= CURRENT_DATE
+              AND event_date >= {_TODAY}
+              AND NOT event_dismissed
             ORDER BY event_date ASC, event_time ASC NULLS LAST
             """,
             user_id,
@@ -328,12 +487,12 @@ async def sentiment_counts_by_day(user_id: UUID, start: date) -> list[dict]:
     pool = await get_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
-            """
-            SELECT created_at::date AS day,
+            f"""
+            SELECT {_DAY} AS day,
                    COALESCE(corrected_sentiment, sentiment) AS sentiment,
                    COUNT(*) AS n
             FROM entries
-            WHERE user_id = $1 AND created_at::date >= $2::date
+            WHERE user_id = $1 AND {_DAY} >= $2::date
             GROUP BY 1, 2
             ORDER BY 1
             """,
@@ -349,6 +508,7 @@ async def update_entry(
     *,
     corrected_type: Optional[str] = None,
     corrected_sentiment: Optional[str] = None,
+    topic: Optional[str] = None,
 ) -> Optional[EntryOut]:
     """Record a user correction/confirmation for one of the user's entries.
 
@@ -362,6 +522,7 @@ async def update_entry(
             UPDATE entries
             SET corrected_type = COALESCE($3, corrected_type),
                 corrected_sentiment = COALESCE($4, corrected_sentiment),
+                topic = COALESCE($5, topic),
                 user_confirmed = 1
             WHERE id = $2 AND user_id = $1
             RETURNING *
@@ -370,6 +531,7 @@ async def update_entry(
             entry_id,
             corrected_type,
             corrected_sentiment,
+            topic,
         )
     return EntryOut.model_validate(dict(row)) if row else None
 
@@ -409,10 +571,10 @@ async def recent_conversation(user_id: UUID, limit: int = 12) -> list[tuple[str,
     pool = await get_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
-            """
+            f"""
             SELECT role, content FROM (
                 SELECT role, content, created_at FROM messages
-                WHERE user_id = $1 AND created_at::date = CURRENT_DATE AND kind = 'entry'
+                WHERE user_id = $1 AND {_DAY} = {_TODAY} AND kind = 'entry'
                 ORDER BY created_at DESC LIMIT $2
             ) recent ORDER BY created_at ASC
             """,
@@ -426,9 +588,9 @@ async def fetch_messages_by_date(user_id: UUID, day: date) -> list[MessageOut]:
     pool = await get_pool()
     async with pool.acquire() as conn:
         result = await conn.fetch(
-            """
+            f"""
             SELECT * FROM messages
-            WHERE user_id = $1 AND created_at::date = $2::date
+            WHERE user_id = $1 AND {_DAY} = $2::date
             ORDER BY created_at ASC
             """,
             user_id,
@@ -548,6 +710,79 @@ async def delete_verification(email: str) -> None:
     pool = await get_pool()
     async with pool.acquire() as conn:
         await conn.execute("DELETE FROM email_verifications WHERE email = $1", email)
+
+
+# --- forgot password ---
+
+async def start_password_reset(
+    user_id: UUID, code_hash: str, ttl_minutes: int, resend_seconds: int, max_per_day: int
+) -> bool:
+    """Store a fresh code. False (keeping the old one) if one was just sent or too many were today."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return bool(
+            await conn.fetchval(
+                """
+                INSERT INTO password_resets AS r (user_id, code_hash, expires_at)
+                VALUES ($1, $2, now() + make_interval(mins => $3))
+                ON CONFLICT (user_id) DO UPDATE
+                   SET code_hash = EXCLUDED.code_hash, attempts = 0,
+                       expires_at = EXCLUDED.expires_at, sent_at = now(),
+                       day_started_at = CASE WHEN r.day_started_at < now() - interval '1 day'
+                                             THEN now() ELSE r.day_started_at END,
+                       sent_today = CASE WHEN r.day_started_at < now() - interval '1 day'
+                                         THEN 1 ELSE r.sent_today + 1 END
+                 WHERE r.sent_at <= now() - make_interval(secs => $4)
+                   AND (r.sent_today < $5 OR r.day_started_at < now() - interval '1 day')
+                RETURNING TRUE
+                """,
+                user_id, code_hash, ttl_minutes, resend_seconds, max_per_day,
+            )
+        )
+
+
+async def allow_reset_resend(user_id: UUID) -> None:
+    """The email failed: drop the code and let the person ask again right away."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE password_resets SET expires_at = now(), sent_at = '-infinity' WHERE user_id = $1", user_id
+        )
+
+
+async def use_reset_attempt(user_id: UUID, max_attempts: int) -> Optional[str]:
+    """Spend one guess and return the code hash to compare, or None if expired or out of guesses."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetchval(
+            """
+            UPDATE password_resets SET attempts = attempts + 1
+             WHERE user_id = $1 AND expires_at > now() AND attempts < $2
+            RETURNING code_hash
+            """,
+            user_id, max_attempts,
+        )
+
+
+async def finish_password_reset(user_id: UUID, code_hash: str, password_hash: str) -> bool:
+    """Use up the code, change the password and sign out every device. False if the code was already used."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            # Expire rather than delete, so the daily limit keeps counting.
+            used = await conn.fetchval(
+                """
+                UPDATE password_resets SET expires_at = now()
+                 WHERE user_id = $1 AND code_hash = $2 AND expires_at > now()
+                RETURNING TRUE
+                """,
+                user_id, code_hash,
+            )
+            if not used:
+                return False
+            await conn.execute("UPDATE users SET password_hash = $2 WHERE id = $1", user_id, password_hash)
+            await conn.execute("DELETE FROM sessions WHERE user_id = $1", user_id)
+    return True
 
 
 async def fetch_user_by_token(token: str) -> Optional[UserOut]:
@@ -732,8 +967,10 @@ async def insert_community_message(
     return CommunityMessageOut.model_validate(dict(row))
 
 
-async def fetch_community_messages(channel_id: UUID, limit: int = 100) -> list[CommunityMessageOut]:
-    """Return a channel's most recent messages, oldest first."""
+async def fetch_community_messages(
+    channel_id: UUID, limit: int = 100, viewer: Optional[UUID] = None
+) -> list[CommunityMessageOut]:
+    """Return a channel's most recent messages, oldest first, without any hidden for everyone or by the viewer."""
     pool = await get_pool()
     async with pool.acquire() as conn:
         result = await conn.fetch(
@@ -741,6 +978,11 @@ async def fetch_community_messages(channel_id: UUID, limit: int = 100) -> list[C
             SELECT * FROM (
                 SELECT * FROM community_messages
                 WHERE channel_id = $1 AND created_at > now() - make_interval(hours => $3)
+                  AND hidden_at IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM community_reports r
+                      WHERE r.message_id = community_messages.id AND r.reporter_id = $4 AND r.reason <> 'worried'
+                  )
                 ORDER BY created_at DESC
                 LIMIT $2
             ) recent
@@ -749,6 +991,7 @@ async def fetch_community_messages(channel_id: UUID, limit: int = 100) -> list[C
             channel_id,
             limit,
             COMMUNITY_TTL_HOURS,
+            viewer,
         )
     return [CommunityMessageOut.model_validate(dict(r)) for r in result]
 
@@ -839,6 +1082,96 @@ async def recent_human_handles(channel_id: UUID, minutes: int) -> set[str]:
     return {r["handle"] for r in rows}
 
 
+async def get_community_message(message_id: UUID) -> Optional[CommunityMessageOut]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT * FROM community_messages WHERE id = $1", message_id)
+    return CommunityMessageOut.model_validate(dict(row)) if row else None
+
+
+async def claim_ai_reply(message_id: UUID) -> bool:
+    """True the first time it's called for a post, so HealAura never answers one twice."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return bool(
+            await conn.fetchval(
+                "UPDATE community_messages SET ai_considered_at = now() WHERE id = $1 AND ai_considered_at IS NULL RETURNING TRUE",
+                message_id,
+            )
+        )
+
+
+async def bot_replies_since(seconds: int) -> int:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetchval(
+            "SELECT COUNT(*) FROM community_messages WHERE is_bot AND created_at > now() - make_interval(secs => $1)",
+            seconds,
+        )
+
+
+# --- live community across instances ---
+
+async def listen_connection() -> asyncpg.Connection:
+    """A dedicated connection for LISTEN, which Neon's pooled endpoint doesn't support."""
+    return await asyncpg.connect(_connect_url(direct=True), statement_cache_size=0, timeout=15)
+
+
+async def notify(channel: str, payload: str) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute("SELECT pg_notify($1, $2)", channel, payload)
+
+
+async def presence_set(conn_id: UUID, user_id: UUID, handle: str, channel_id: Optional[str]) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO community_presence (conn_id, user_id, handle, channel_id) VALUES ($1, $2, $3, $4)
+            ON CONFLICT (conn_id) DO UPDATE
+               SET handle = EXCLUDED.handle, channel_id = EXCLUDED.channel_id, seen_at = now()
+            """,
+            conn_id, user_id, handle, channel_id,
+        )
+
+
+async def presence_rename(user_id: UUID, handle: str) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE community_presence SET handle = $2 WHERE user_id = $1", user_id, handle)
+
+
+async def presence_remove(conn_id: UUID) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM community_presence WHERE conn_id = $1", conn_id)
+
+
+async def presence_refresh(conn_ids: list[UUID]) -> None:
+    """Keep these sockets' rows alive and drop rows left behind by dead instances."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE community_presence SET seen_at = now() WHERE conn_id = ANY($1::uuid[])", conn_ids
+        )
+        await conn.execute(
+            "DELETE FROM community_presence WHERE seen_at <= now() - make_interval(secs => $1)",
+            PRESENCE_TTL_SECONDS,
+        )
+
+
+async def presence_list() -> list[tuple[str, Optional[str]]]:
+    """(handle, channel being viewed) for every open socket on any instance."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT handle, channel_id FROM community_presence WHERE seen_at > now() - make_interval(secs => $1)",
+            PRESENCE_TTL_SECONDS,
+        )
+    return [(r["handle"], r["channel_id"]) for r in rows]
+
+
 # --- community aliases, mentions, images, expiry ---
 
 async def get_alias(user_id: UUID) -> Optional[str]:
@@ -906,6 +1239,9 @@ async def get_image(image_id: UUID) -> Optional[dict]:
             """
             SELECT data, mime FROM community_images
             WHERE id = $1 AND created_at > now() - make_interval(hours => $2)
+              AND NOT EXISTS (
+                  SELECT 1 FROM community_messages m WHERE m.image_id = $1 AND m.hidden_at IS NOT NULL
+              )
             """,
             image_id,
             COMMUNITY_TTL_HOURS,
@@ -981,13 +1317,14 @@ async def events_due_for_reminder(start: date, end: date) -> list[dict]:
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
-            SELECT e.id, e.segment_text, e.event_date, e.event_time, e.person,
+            SELECT e.id, COALESCE(e.event_title, e.segment_text) AS segment_text, e.event_date, e.event_time, e.person,
                    u.id AS user_id, u.username, u.preferred_name, u.email
             FROM entries e JOIN users u ON u.id = e.user_id
             WHERE COALESCE(e.corrected_type, e.entry_type) = 'event'
               AND e.event_date BETWEEN $1 AND $2
               AND e.reminder_sent_at IS NULL
               AND NOT e.is_fallback
+              AND NOT e.event_dismissed
               AND u.email IS NOT NULL
             """,
             start,
@@ -996,10 +1333,23 @@ async def events_due_for_reminder(start: date, end: date) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-async def mark_reminder_sent(entry_id: UUID) -> None:
+async def claim_reminder(entry_id: UUID) -> bool:
+    """Mark a reminder as sent; False if another run already did."""
     pool = await get_pool()
     async with pool.acquire() as conn:
-        await conn.execute("UPDATE entries SET reminder_sent_at = now() WHERE id = $1", entry_id)
+        return bool(
+            await conn.fetchval(
+                "UPDATE entries SET reminder_sent_at = now() WHERE id = $1 AND reminder_sent_at IS NULL RETURNING TRUE",
+                entry_id,
+            )
+        )
+
+
+async def release_reminder(entry_id: UUID) -> None:
+    """Undo claim_reminder after a failed send."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE entries SET reminder_sent_at = NULL WHERE id = $1", entry_id)
 
 
 # --- daily summaries ---
@@ -1037,11 +1387,592 @@ async def days_with_entries(user_id: UUID, limit: int = 60) -> list[date]:
     pool = await get_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
-            """
-            SELECT DISTINCT created_at::date AS day FROM messages
-            WHERE user_id = $1 AND role = 'user'
+            f"""
+            SELECT DISTINCT {_DAY} AS day FROM messages
+            WHERE user_id = $1 AND role = 'user' AND kind <> 'action'
             ORDER BY day DESC LIMIT $2
             """,
             user_id, limit,
         )
     return [r["day"] for r in rows]
+
+
+async def day_pages(user_id: UUID) -> list[dict]:
+    """Every diary page written so far, oldest first."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("SELECT * FROM day_summaries WHERE user_id = $1 ORDER BY day", user_id)
+    return [dict(r) for r in rows]
+
+
+# --- reminders people add, edit and remove ---
+
+async def add_reminder(
+    user_id: UUID, title: str, event_date: date, event_time: Optional[time], message_id: Optional[UUID]
+) -> EntryOut:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            INSERT INTO entries (user_id, raw_text, segment_text, event_title, entry_type, sentiment,
+                                 event_date, event_time, user_confirmed, message_id)
+            VALUES ($1, $2, $2, $2, 'event', 'neutral', $3, $4, 1, $5)
+            RETURNING *
+            """,
+            user_id, title, event_date, event_time, message_id,
+        )
+    return EntryOut.model_validate(dict(row))
+
+
+async def get_event(user_id: UUID, entry_id: UUID) -> Optional[EntryOut]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT * FROM entries WHERE id = $2 AND user_id = $1 AND NOT event_dismissed
+               AND COALESCE(corrected_type, entry_type) = 'event' AND event_date IS NOT NULL
+            """,
+            user_id, entry_id,
+        )
+    return EntryOut.model_validate(dict(row)) if row else None
+
+
+async def edit_event(
+    user_id: UUID, entry_id: UUID, title: str, event_date: date, event_time: Optional[time]
+) -> Optional[EntryOut]:
+    """Change a reminder. A new day or time earns a new reminder email."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            UPDATE entries
+               SET event_title = $3, event_date = $4, event_time = $5,
+                   reminder_sent_at = CASE
+                       WHEN event_date IS DISTINCT FROM $4 OR event_time IS DISTINCT FROM $5 THEN NULL
+                       ELSE reminder_sent_at END
+             WHERE id = $2 AND user_id = $1
+            RETURNING *
+            """,
+            user_id, entry_id, title, event_date, event_time,
+        )
+    return EntryOut.model_validate(dict(row)) if row else None
+
+
+async def dismiss_event(user_id: UUID, entry_id: UUID) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE entries SET event_dismissed = TRUE, calendar_synced_at = NULL WHERE id = $2 AND user_id = $1",
+            user_id, entry_id,
+        )
+
+
+async def set_calendar_synced(entry_id: UUID, synced: bool, link: Optional[str] = None) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE entries SET calendar_synced_at = CASE WHEN $2 THEN now() END, calendar_link = $3 WHERE id = $1",
+            entry_id, synced, link,
+        )
+
+
+# --- live talk: what is waiting for an answer, or was just saved ---
+
+PENDING_MINUTES = 10
+
+
+async def get_pending(user_id: UUID) -> Optional[str]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetchval(
+            "SELECT payload FROM pending_actions WHERE user_id = $1 AND created_at > now() - make_interval(mins => $2)",
+            user_id, PENDING_MINUTES,
+        )
+
+
+async def set_pending(user_id: UUID, payload: str) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO pending_actions (user_id, payload) VALUES ($1, $2)
+            ON CONFLICT (user_id) DO UPDATE SET payload = EXCLUDED.payload, created_at = now()
+            """,
+            user_id, payload,
+        )
+
+
+async def take_pending(user_id: UUID) -> Optional[str]:
+    """Remove and return the waiting reminder, so a yes can only ever save it once."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetchval(
+            """
+            WITH gone AS (DELETE FROM pending_actions WHERE user_id = $1 RETURNING payload, created_at)
+            SELECT payload FROM gone WHERE created_at > now() - make_interval(mins => $2)
+            """,
+            user_id, PENDING_MINUTES,
+        )
+
+
+# --- places ---
+
+async def add_place(user_id: UUID, place: dict) -> PlaceOut:
+    """Saving the same map place again updates it instead of adding a second pin."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            INSERT INTO places (user_id, name, area, lat, lon, osm_ref, list_name, note, mood)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            ON CONFLICT (user_id, osm_ref) DO UPDATE
+               SET list_name = EXCLUDED.list_name, note = EXCLUDED.note, mood = EXCLUDED.mood
+            RETURNING *
+            """,
+            user_id, place["name"], place["area"], place["lat"], place["lon"], place["osm_ref"],
+            place["list_name"], place["note"], place["mood"],
+        )
+    return PlaceOut.model_validate(dict(row))
+
+
+async def fetch_places(user_id: UUID) -> list[PlaceOut]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("SELECT * FROM places WHERE user_id = $1 ORDER BY created_at DESC", user_id)
+    return [PlaceOut.model_validate(dict(r)) for r in rows]
+
+
+async def delete_place(user_id: UUID, place_id: UUID) -> bool:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetchval(
+            "DELETE FROM places WHERE user_id = $1 AND id = $2 RETURNING TRUE", user_id, place_id
+        ) is True
+
+
+# --- Google ---
+
+async def start_google_flow(
+    token_hash: str, browser_hash: str, purpose: str, user_id: Optional[UUID], code_verifier: Optional[str]
+) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM google_flows WHERE created_at < now() - interval '1 hour'")
+        await conn.execute(
+            """
+            INSERT INTO google_flows (token_hash, browser_hash, purpose, user_id, code_verifier)
+            VALUES ($1, $2, $3, $4, $5)
+            """,
+            token_hash, browser_hash, purpose, user_id, code_verifier,
+        )
+
+
+async def take_google_flow(token_hash: str, browser_hash: str, max_age_seconds: int) -> Optional[dict]:
+    """Use up a flow token. None if unknown, expired or from another browser."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            DELETE FROM google_flows WHERE token_hash = $1 AND browser_hash = $2
+            RETURNING purpose, user_id, code_verifier, created_at > now() - make_interval(secs => $3) AS fresh
+            """,
+            token_hash, browser_hash, float(max_age_seconds),
+        )
+    return dict(row) if row and row["fresh"] else None
+
+
+async def fetch_user(user_id: UUID) -> Optional[dict]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT * FROM users WHERE id = $1", user_id)
+    return dict(row) if row else None
+
+
+async def user_id_for_google(google_sub: str) -> Optional[UUID]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetchval("SELECT user_id FROM google_identities WHERE google_sub = $1", google_sub)
+
+
+async def link_google(google_sub: str, user_id: UUID) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO google_identities (google_sub, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            google_sub, user_id,
+        )
+
+
+async def create_google_user(
+    username: str, password_hash: str, email: str, name: Optional[str], google_sub: str
+) -> UUID:
+    """New account plus its Google identity. Raises UniqueViolationError on a taken username or email."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            user_id = await conn.fetchval(
+                "INSERT INTO users (username, password_hash, email, preferred_name) VALUES ($1, $2, $3, $4) RETURNING id",
+                username, password_hash, email, name,
+            )
+            await conn.execute(
+                "INSERT INTO google_identities (google_sub, user_id) VALUES ($1, $2)", google_sub, user_id
+            )
+    return user_id
+
+
+async def get_google_connection(user_id: UUID) -> Optional[dict]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT * FROM google_connections WHERE user_id = $1", user_id)
+    return dict(row) if row else None
+
+
+async def save_google_connection(
+    user_id: UUID, google_sub: str, google_email: str, refresh_token: str, scopes: list[str]
+) -> None:
+    """Store a new grant. Calendar and file ids are kept only if it's the same Google account."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            previous = await conn.fetchval(
+                "SELECT google_sub FROM google_connections WHERE user_id = $1 FOR UPDATE", user_id
+            )
+            if previous is not None and previous != google_sub:
+                await conn.execute("DELETE FROM google_connections WHERE user_id = $1", user_id)
+                await conn.execute("UPDATE entries SET calendar_synced_at = NULL WHERE user_id = $1", user_id)
+            await conn.execute(
+                """
+                INSERT INTO google_connections (user_id, google_sub, google_email, refresh_token, scopes)
+                VALUES ($1, $2, $3, $4, $5)
+                ON CONFLICT (user_id) DO UPDATE
+                   SET google_email = EXCLUDED.google_email, refresh_token = EXCLUDED.refresh_token,
+                       scopes = EXCLUDED.scopes
+                """,
+                user_id, google_sub, google_email, refresh_token, scopes,
+            )
+
+
+_GOOGLE_FIELDS = {"refresh_token", "calendar_id", "diary_file_id", "routines", "backup_every"}
+
+
+async def update_google_connection(user_id: UUID, field: str, value: Optional[str]) -> None:
+    if field not in _GOOGLE_FIELDS:
+        raise ValueError(field)
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(f"UPDATE google_connections SET {field} = $2 WHERE user_id = $1", user_id, value)
+
+
+async def delete_google_connection(user_id: UUID) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute("DELETE FROM google_connections WHERE user_id = $1", user_id)
+            await conn.execute("UPDATE entries SET calendar_synced_at = NULL WHERE user_id = $1", user_id)
+
+
+# --- diary backups ---
+
+async def days_needing_page(user_id: UUID, limit: int) -> list[date]:
+    """Days with no diary page, or with entries newer than their page. Newest first."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            f"""
+            SELECT m.day FROM (
+                SELECT {_DAY} AS day, COUNT(*) AS n FROM messages
+                WHERE user_id = $1 AND role = 'user' AND kind <> 'action' GROUP BY 1
+            ) m LEFT JOIN day_summaries s ON s.user_id = $1 AND s.day = m.day
+            WHERE s.day IS NULL OR s.entry_count <> m.n
+            ORDER BY m.day DESC LIMIT $2
+            """,
+            user_id, limit,
+        )
+    return [r["day"] for r in rows]
+
+
+async def claim_due_backups(limit: int) -> list[UUID]:
+    """Take backups whose time has come. One that failed or was cut off is due again after an hour."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            UPDATE google_connections SET backup_tried_at = now()
+             WHERE user_id IN (
+                SELECT user_id FROM google_connections
+                 WHERE backup_every IS NOT NULL AND refresh_token IS NOT NULL
+                   AND (backup_last_at IS NULL OR backup_last_at <= now() - CASE backup_every
+                        WHEN 'daily' THEN interval '1 day'
+                        WHEN 'weekly' THEN interval '7 days'
+                        ELSE interval '1 month' END)
+                   AND (backup_tried_at IS NULL OR backup_tried_at < now() - interval '1 hour')
+                 ORDER BY backup_last_at NULLS FIRST
+                 LIMIT $1 FOR UPDATE SKIP LOCKED
+             )
+            RETURNING user_id
+            """,
+            limit,
+        )
+    return [r["user_id"] for r in rows]
+
+
+async def backup_finished(user_id: UUID, problem: Optional[str]) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            UPDATE google_connections
+               SET backup_problem = $2,
+                   backup_last_at = CASE WHEN $2::text IS NULL THEN now() ELSE backup_last_at END
+             WHERE user_id = $1
+            """,
+            user_id, problem,
+        )
+
+
+# --- asking before friends are emailed ---
+
+async def open_friend_ask(user_id: UUID) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO friend_asks (user_id) VALUES ($1) ON CONFLICT (user_id) DO UPDATE SET created_at = now()",
+            user_id,
+        )
+
+
+async def friend_ask_open(user_id: UUID, hours: int) -> bool:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return bool(await conn.fetchval(
+            "SELECT TRUE FROM friend_asks WHERE user_id = $1 AND created_at > now() - make_interval(hours => $2)",
+            user_id, hours,
+        ))
+
+
+async def take_friend_ask(user_id: UUID, hours: int) -> bool:
+    """Close the question; True if it was still open. Only one caller can get True."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return bool(await conn.fetchval(
+            "DELETE FROM friend_asks WHERE user_id = $1 RETURNING created_at > now() - make_interval(hours => $2)",
+            user_id, hours,
+        ))
+
+
+# --- learning from corrections ---
+
+async def recent_corrections(user_id: UUID, limit: int = 200) -> list[dict]:
+    """Lines whose reading the person changed, newest first, with the reading they chose."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT segment_text, COALESCE(corrected_type, entry_type) AS type,
+                   COALESCE(corrected_sentiment, sentiment) AS sentiment
+            FROM entries
+            WHERE user_id = $1
+              AND (corrected_type <> entry_type OR corrected_sentiment <> sentiment)
+            ORDER BY created_at DESC LIMIT $2
+            """,
+            user_id, limit,
+        )
+    return [dict(r) for r in rows]
+
+
+# --- topics and follow-ups ---
+
+async def entries_since(user_id: UUID, start: date) -> list[dict]:
+    """Every moment since a day, with the effective reading."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            f"""
+            SELECT id, raw_text, segment_text, topic, {_DAY} AS day, message_id, is_fallback,
+                   COALESCE(corrected_type, entry_type) AS type,
+                   COALESCE(corrected_sentiment, sentiment) AS sentiment
+            FROM entries
+            WHERE user_id = $1 AND {_DAY} >= $2::date
+            ORDER BY created_at
+            """,
+            user_id, start,
+        )
+    return [dict(r) for r in rows]
+
+
+# How they felt about the event when they mentioned it: the event's own reading or,
+# when that is neutral, the strongest feeling in the same message.
+_FELT_BEFORE = """
+    COALESCE(
+        NULLIF(COALESCE(e.corrected_sentiment, e.sentiment), 'neutral'),
+        (SELECT COALESCE(o.corrected_sentiment, o.sentiment) FROM entries o
+          WHERE o.message_id = e.message_id AND o.user_id = e.user_id
+            AND COALESCE(o.corrected_sentiment, o.sentiment) <> 'neutral'
+          ORDER BY COALESCE(o.corrected_sentiment, o.sentiment) = 'negative' DESC LIMIT 1),
+        'neutral')
+"""
+
+
+async def events_to_follow_up(user_id: UUID, start: date, end: date) -> list[dict]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT e.id, COALESCE(e.event_title, e.segment_text) AS title, e.raw_text, e.event_date, e.event_time, e.created_at
+            FROM entries e
+            WHERE e.user_id = $1 AND COALESCE(e.corrected_type, e.entry_type) = 'event'
+              AND e.event_date BETWEEN $2 AND $3
+              AND e.followed_up_at IS NULL AND NOT e.event_dismissed AND NOT e.is_fallback
+            ORDER BY e.event_date DESC, e.event_time DESC NULLS LAST
+            """,
+            user_id, start, end,
+        )
+    return [dict(r) for r in rows]
+
+
+async def answer_follow_up(user_id: UUID, entry_id: UUID, felt: Optional[str]) -> Optional[dict]:
+    """Record how it went. None if there is no such unanswered event of theirs."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            f"""
+            UPDATE entries e SET followed_up_at = now(), felt_after = $3
+            WHERE e.id = $2 AND e.user_id = $1 AND e.followed_up_at IS NULL
+              AND e.event_date IS NOT NULL AND e.event_date <= {_TODAY}
+            RETURNING {_FELT_BEFORE} AS before, felt_after AS after
+            """,
+            user_id, entry_id, felt,
+        )
+    return dict(row) if row else None
+
+
+async def follow_ups_since(user_id: UUID, start: date) -> list[dict]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            f"""
+            SELECT COALESCE(e.event_title, e.segment_text) AS title, e.event_date,
+                   {_FELT_BEFORE} AS before, e.felt_after AS after
+            FROM entries e
+            WHERE e.user_id = $1 AND e.felt_after IS NOT NULL AND e.event_date >= $2
+            ORDER BY e.event_date DESC
+            """,
+            user_id, start,
+        )
+    return [dict(r) for r in rows]
+
+
+# --- community moderation ---
+
+async def reports_made_today(user_id: UUID) -> int:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetchval(
+            "SELECT COUNT(*) FROM community_reports WHERE reporter_id = $1 AND created_at > now() - interval '1 day'",
+            user_id,
+        )
+
+
+async def report_message(message_id: UUID, reporter_id: UUID, reason: str, hide_after: int) -> bool:
+    """Save a report. True if this one hid the message for everyone.
+
+    "worried" is concern for the writer, so it never counts towards hiding.
+    A message a moderator chose to keep is not hidden again.
+    """
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            # Locked, so two reports at once can't both miss the limit.
+            await conn.execute("SELECT 1 FROM community_messages WHERE id = $1 FOR UPDATE", message_id)
+            await conn.execute(
+                """
+                INSERT INTO community_reports (message_id, reporter_id, reason) VALUES ($1, $2, $3)
+                ON CONFLICT (message_id, reporter_id) DO UPDATE SET reason = EXCLUDED.reason
+                """,
+                message_id, reporter_id, reason,
+            )
+            return bool(await conn.fetchval(
+                """
+                UPDATE community_messages SET hidden_at = now()
+                WHERE id = $1 AND hidden_at IS NULL AND reviewed_at IS NULL
+                  AND (SELECT COUNT(*) FROM community_reports
+                        WHERE message_id = $1 AND reason <> 'worried') >= $2
+                RETURNING TRUE
+                """,
+                message_id, hide_after,
+            ))
+
+
+async def reported_messages() -> list[dict]:
+    """Messages waiting for a moderator, most reported first. Never says who reported."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT m.id, m.handle, m.content, m.image_id, m.created_at, m.hidden_at IS NOT NULL AS hidden,
+                   c.name AS channel, array_agg(r.reason ORDER BY r.created_at) AS reasons
+            FROM community_messages m
+            JOIN community_reports r ON r.message_id = m.id
+            LEFT JOIN community_channels c ON c.id = m.channel_id
+            WHERE m.reviewed_at IS NULL AND m.created_at > now() - make_interval(hours => $1)
+            GROUP BY m.id, c.name
+            ORDER BY COUNT(*) DESC, m.created_at
+            """,
+            COMMUNITY_TTL_HOURS,
+        )
+    return [dict(r) for r in rows]
+
+
+async def review_message(message_id: UUID, keep: bool) -> bool:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return bool(await conn.fetchval(
+            """
+            UPDATE community_messages
+            SET reviewed_at = now(), hidden_at = CASE WHEN $2 THEN NULL ELSE COALESCE(hidden_at, now()) END
+            WHERE id = $1 RETURNING TRUE
+            """,
+            message_id, keep,
+        ))
+
+
+# --- safety plan and weekly reflection ---
+
+async def get_safety_plan(user_id: UUID) -> Optional[str]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetchval("SELECT plan FROM safety_plans WHERE user_id = $1", user_id)
+
+
+async def save_safety_plan(user_id: UUID, plan: str) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO safety_plans (user_id, plan) VALUES ($1, $2)
+            ON CONFLICT (user_id) DO UPDATE SET plan = EXCLUDED.plan, updated_at = now()
+            """,
+            user_id, plan,
+        )
+
+
+async def get_week_reflection(user_id: UUID, fingerprint: str) -> Optional[dict]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT summary, wins FROM week_reflections WHERE user_id = $1 AND fingerprint = $2", user_id, fingerprint
+        )
+    return dict(row) if row else None
+
+
+async def save_week_reflection(user_id: UUID, fingerprint: str, summary: str, wins: list[str]) -> None:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO week_reflections (user_id, fingerprint, summary, wins) VALUES ($1, $2, $3, $4)
+            ON CONFLICT (user_id) DO UPDATE
+            SET fingerprint = EXCLUDED.fingerprint, summary = EXCLUDED.summary, wins = EXCLUDED.wins
+            """,
+            user_id, fingerprint, summary, wins,
+        )

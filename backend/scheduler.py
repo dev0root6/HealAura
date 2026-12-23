@@ -8,7 +8,8 @@ If the entry was written after that moment but the event hasn't happened yet,
 the reminder goes out right away. Past events are never emailed.
 
 Times are interpreted in REMINDER_TIMEZONE (default Asia/Kolkata), since the
-journal stores the date/time as the person said it. Runs in-process every minute.
+journal stores the date/time as the person said it. Runs in-process every minute
+locally, and every 15 minutes from routes/jobs.py on Vercel.
 """
 
 import asyncio
@@ -20,6 +21,7 @@ from zoneinfo import ZoneInfo
 import db
 import email_client
 import emails
+import safety
 
 logger = logging.getLogger(__name__)
 
@@ -52,16 +54,21 @@ async def send_due_reminders(now: datetime | None = None) -> int:
         start, end = send_window(ev["event_date"], ev["event_time"])
         if not (start <= now < end):
             continue
+        if safety.matches_crisis_phrase(ev["segment_text"]):
+            continue  # never remind anyone of self-harm (entries from before these were kept out of events)
+        # Claim it before sending, so overlapping runs can't email it twice.
+        if not await db.claim_reminder(ev["id"]):
+            continue
         name = ev["preferred_name"] or ev["username"]
         subject, text, html = emails.event_reminder(
             name, ev["segment_text"], when_label(ev["event_date"], ev["event_time"], now), ev["person"]
         )
         try:
             await email_client.send_email(ev["email"], subject, text, html)
-            await db.mark_reminder_sent(ev["id"])
             sent += 1
             logger.info("Event reminder emailed to %s", ev["username"])
         except RuntimeError as exc:
+            await db.release_reminder(ev["id"])  # try again next run
             logger.warning("Could not email reminder to %s: %s", ev["username"], exc)
     return sent
 

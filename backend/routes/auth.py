@@ -5,6 +5,10 @@ actually controls (well-being check-ins go to it):
   1. POST /auth/register/start     {email}            -> a 6-digit code is emailed
   2. POST /auth/register/verify    {email, code}      -> a short-lived signup token
   3. POST /auth/register/complete  {token, username, password} -> account + session
+
+Forgot password:
+  1. POST /auth/password/forgot    {email}                 -> a 6-digit code is emailed
+  2. POST /auth/password/reset     {email, code, password} -> new password + session
 """
 
 import hashlib
@@ -25,6 +29,7 @@ from models import (
     ProfileIn,
     LoginRequest,
     LoginResponse,
+    PasswordResetRequest,
     RegisterCompleteRequest,
     RegisterStartRequest,
     RegisterStartResponse,
@@ -41,6 +46,7 @@ CODE_TTL_MINUTES = 10
 RESEND_AFTER_SECONDS = 60
 MAX_CODE_ATTEMPTS = 5
 SIGNUP_TOKEN_TTL_MINUTES = 30
+MAX_RESET_CODES_PER_DAY = 10  # with MAX_CODE_ATTEMPTS, caps guesses at an account's code
 
 
 def _hash(value: str) -> str:
@@ -121,6 +127,52 @@ async def register_complete(payload: RegisterCompleteRequest) -> LoginResponse:
     await db.create_session(token, user.id)
     logger.info("New account registered: %s", username)
     return LoginResponse(token=token, user=user)
+
+
+# --- forgot password ---
+
+@router.post("/password/forgot", response_model=RegisterStartResponse)
+async def forgot_password(payload: EmailStartRequest) -> RegisterStartResponse:
+    """Email a reset code. The answer is the same whether or not the account exists."""
+    answer = RegisterStartResponse(
+        delivery="email" if email_client.configured() else "log", expires_in_minutes=CODE_TTL_MINUTES
+    )
+    user = await db.fetch_user_auth(payload.email)
+    if user is None:
+        return answer
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    if not await db.start_password_reset(
+        user["id"], _code_hash(payload.email, code), CODE_TTL_MINUTES, RESEND_AFTER_SECONDS, MAX_RESET_CODES_PER_DAY
+    ):
+        logger.info("Password reset code not sent (one was just sent, or the daily limit was reached)")
+        return answer
+    if not email_client.configured():
+        logger.warning("SMTP not configured. Password reset code for %s: %s", payload.email, code)
+        return answer
+    try:
+        await email_client.send_email(user["email"], *emails.password_reset_code(code, CODE_TTL_MINUTES))
+    except RuntimeError as exc:
+        await db.allow_reset_resend(user["id"])
+        raise HTTPException(status_code=502, detail="We couldn't send the email. Please try again.") from exc
+    return answer
+
+
+@router.post("/password/reset", response_model=LoginResponse)
+async def reset_password(payload: PasswordResetRequest) -> LoginResponse:
+    """Set a new password with the emailed code. Signs out every other device and signs in here."""
+    invalid = HTTPException(
+        status_code=400, detail="That code is wrong or has expired. Check it, or ask for a new one."
+    )
+    user = await db.fetch_user_auth(payload.email)
+    if user is None:
+        raise invalid
+    expected = await db.use_reset_attempt(user["id"], MAX_CODE_ATTEMPTS)
+    if expected is None or not secrets.compare_digest(expected, _code_hash(payload.email, payload.code.strip())):
+        raise invalid
+    if not await db.finish_password_reset(user["id"], expected, auth.hash_password(payload.password)):
+        raise invalid
+    logger.info("Password reset for %s", user["username"])
+    return await _start_session(user)
 
 
 # --- profile (also how existing accounts finish setting up) ---

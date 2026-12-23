@@ -42,15 +42,33 @@ def verification_code(code: str, minutes: int) -> tuple[str, str, str]:
     return subject, text, html
 
 
+def password_reset_code(code: str, minutes: int) -> tuple[str, str, str]:
+    subject = f"Reset your HealAura password: {code}"
+    ignore = (
+        f"It expires in {minutes} minutes. If you didn't ask to reset your password, you can ignore this "
+        "email: your password stays the same. Never share this code."
+    )
+    text = f"Your HealAura password reset code is {code}\n\n{ignore}"
+    html = _wrap(
+        "Reset your password",
+        f"""<p style="margin:0 0 12px;font-size:15px">Here's your code to choose a new password:</p>
+      <p style="margin:0 0 16px;font-size:34px;font-weight:700;letter-spacing:8px;color:#241812">{escape(code)}</p>
+      <p style="margin:0;font-size:14px;color:#8a7266">{escape(ignore)}</p>""",
+    )
+    return subject, text, html
+
+
 def friend_check_in(friend_name: str, username: str, urgent: bool) -> tuple[str, str, str]:
+    """Urgent goes out by itself after a crisis; the other one only after the user said yes to it."""
     subject = (
         "Please check in on your friend today" if urgent else "A friend of yours could use some support"
     )
     when = "today, if you can" if urgent else "sometime soon"
+    agreed = "" if urgent else " They said it was okay to let you know."
     text = (
         f"Hi {friend_name},\n\n"
         f"{username} has been going through a hard time lately. They use HealAura, a daily "
-        f"reflection app, and listed you as someone they trust.\n\n"
+        f"reflection app, and listed you as someone they trust.{agreed}\n\n"
         f"We're not sharing anything they wrote, just a nudge that a kind check-in from you, "
         f"{when}, might mean a lot.\n\n"
         f"If you think they are in immediate danger, call 112.\n\n— HealAura"
@@ -58,7 +76,7 @@ def friend_check_in(friend_name: str, username: str, urgent: bool) -> tuple[str,
     html = _wrap(
         "A gentle nudge from someone who trusts you",
         f"""<p style="margin:0 0 12px;font-size:15px">Hi {escape(friend_name)},</p>
-      <p style="margin:0 0 12px;font-size:15px"><strong>{escape(username)}</strong> has been going through a hard time lately. They use HealAura, a daily reflection app, and listed you as someone they trust.</p>
+      <p style="margin:0 0 12px;font-size:15px"><strong>{escape(username)}</strong> has been going through a hard time lately. They use HealAura, a daily reflection app, and listed you as someone they trust.{agreed}</p>
       <p style="margin:0 0 12px;font-size:15px">We're not sharing anything they wrote, just a nudge that a kind check-in from you, {when}, might mean a lot.</p>
       <p style="margin:0;font-size:13px;color:#8a7266">If you think they are in immediate danger, call 112.</p>""",
     )

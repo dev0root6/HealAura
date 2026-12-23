@@ -5,3 +5,5 @@ asyncpg
 python-dotenv
 python-multipart
 pillow
+cryptography
+fpdf2

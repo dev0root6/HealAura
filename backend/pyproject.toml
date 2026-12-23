@@ -1,0 +1,21 @@
+# Used by Vercel to build the API. Local setup uses ../requirements.txt;
+# keep the shared dependencies in step.
+[project]
+name = "healaura-api"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "httpx",
+    "asyncpg",
+    "python-dotenv",
+    "python-multipart",
+    "pillow",
+    "tzdata",
+    "cryptography",
+    "fpdf2",
+]
+
+[tool.vercel]
+entrypoint = "main:app"

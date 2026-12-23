@@ -20,8 +20,9 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 import auth
 import companions
 import db
+import safety
 from community_hub import AI_ALIAS, alias_problem, hub, mentions
-from models import AliasIn, ChannelIn, ChannelOut, CommunityMessageIn, CommunityMessageOut, UserOut
+from models import AliasIn, ChannelIn, ChannelOut, CommunityMessageIn, CommunityMessageOut, ReportIn, ReviewIn, UserOut
 
 logger = logging.getLogger(__name__)
 
@@ -29,10 +30,13 @@ router = APIRouter(prefix="/community", tags=["community"])
 
 _AUTH_TIMEOUT_SECONDS = 10
 _TYPING_EVERY_SECONDS = 2.0
+_CRISIS_REPLY_TIMEOUT_SECONDS = 20
 _MAX_NEW_CHANNELS_PER_DAY = 3
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _MAX_IMAGE_BYTES = 8 * 1024 * 1024
 _MAX_IMAGE_SIDE = 1600
+_HIDE_AFTER_REPORTS = 3  # different people
+_MAX_REPORTS_PER_DAY = 20
 
 
 def _slugify(name: str) -> str:
@@ -127,10 +131,10 @@ async def create_channel(
 
 @router.get("/channels/{channel_id}/messages", response_model=list[CommunityMessageOut])
 async def channel_messages(
-    channel_id: UUID, _user: UserOut = Depends(auth.get_current_user)
+    channel_id: UUID, user: UserOut = Depends(auth.get_current_user)
 ) -> list[CommunityMessageOut]:
     await _channel_or_404(channel_id)
-    return await db.fetch_community_messages(channel_id)
+    return await db.fetch_community_messages(channel_id, viewer=user.id)
 
 
 @router.post("/channels/{channel_id}/messages", response_model=CommunityMessageOut)
@@ -161,8 +165,65 @@ async def post_message(
                 "message": posted.model_dump(mode="json"),
             },
         )
-    companions.respond_later(posted, asked=any(a.lower() == AI_ALIAS.lower() for a in tagged))
+    if safety.matches_crisis_phrase(content):
+        # Answered before we return, so it can't be lost if the person closes the app.
+        try:
+            await asyncio.wait_for(companions.respond(posted), _CRISIS_REPLY_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            logger.warning("HealAura's crisis reply timed out")
     return posted
+
+
+@router.post("/messages/{message_id}/ai-reply", status_code=204)
+async def request_ai_reply(message_id: UUID, user: UserOut = Depends(auth.get_current_user)) -> None:
+    """The app calls this after posting and ignores the result: HealAura may reply, live, in the channel."""
+    post = await db.get_community_message(message_id)
+    if post is None or post.is_bot or post.handle != await db.get_alias(user.id):
+        raise HTTPException(status_code=404, detail="Message not found")
+    await companions.respond(post)
+
+
+# --- reports ---
+
+def _require_admin(user: UserOut = Depends(auth.get_current_user)) -> UserOut:
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Moderators only.")
+    return user
+
+
+@router.post("/messages/{message_id}/report")
+async def report_message(
+    message_id: UUID, payload: ReportIn, user: UserOut = Depends(auth.get_current_user)
+) -> dict:
+    """Report a message. It disappears for the reporter at once, and for everyone after three people report it.
+
+    "worried" is for concern about the writer: the message stays, and moderators see it.
+    """
+    post = await db.get_community_message(message_id)
+    if post is None:
+        raise HTTPException(status_code=404, detail="That message is already gone.")
+    if not post.is_bot and post.handle == await db.get_alias(user.id):
+        raise HTTPException(status_code=400, detail="That's your own message.")
+    if await db.reports_made_today(user.id) >= _MAX_REPORTS_PER_DAY:
+        raise HTTPException(status_code=429, detail="You've reported a lot today. Try again tomorrow.")
+    if await db.report_message(message_id, user.id, payload.reason, _HIDE_AFTER_REPORTS):
+        await hub.broadcast({"type": "remove", "message_id": str(message_id)})
+    return {"hidden_for_you": payload.reason != "worried"}
+
+
+@router.get("/reports")
+async def list_reports(_admin: UserOut = Depends(_require_admin)) -> list[dict]:
+    return await db.reported_messages()
+
+
+@router.post("/reports/{message_id}")
+async def review_report(message_id: UUID, payload: ReviewIn, _admin: UserOut = Depends(_require_admin)) -> dict:
+    """Keep a reported message (it comes back if it was hidden) or remove it for everyone."""
+    if not await db.review_message(message_id, payload.keep):
+        raise HTTPException(status_code=404, detail="That message is already gone.")
+    if not payload.keep:
+        await hub.broadcast({"type": "remove", "message_id": str(message_id)})
+    return {"status": "ok"}
 
 
 # --- images (auto-deleted after 24 hours) ---

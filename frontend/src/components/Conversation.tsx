@@ -5,7 +5,7 @@ import CrisisCard from './CrisisCard'
 import EntryCard from './EntryCard'
 import { isUnsure } from '../confidence'
 
-export type SupportTab = 'counsellors' | 'friends'
+export type SupportTab = 'counsellors' | 'friends' | 'calm'
 
 interface ConversationProps {
   messages: Message[]
@@ -122,6 +122,7 @@ export default function Conversation({
               <CrisisCard
                 onOpenCounsellors={() => onOpenTab('counsellors')}
                 onOpenFriends={() => onOpenTab('friends')}
+                onOpenPlan={() => onOpenTab('calm')}
               />
             ) : (
               message.needs_support && (
@@ -129,6 +130,10 @@ export default function Conversation({
                   Sounds heavy. Talking to someone might help —{' '}
                   <button type="button" className="link" onClick={() => onOpenTab('counsellors')}>
                     see counsellors
+                  </button>
+                  . Or take a minute to{' '}
+                  <button type="button" className="link" onClick={() => onOpenTab('calm')}>
+                    breathe
                   </button>
                   .
                 </p>

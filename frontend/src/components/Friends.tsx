@@ -6,7 +6,8 @@ import type { AlertStatus, Friend } from '../api'
 
 const REASON_LABEL: Record<string, string> = {
   crisis: 'Urgent check-in',
-  sustained: 'Check-in',
+  sustained: 'Check-in to you',
+  asked: 'Friends, after your yes',
   test: 'Test email',
 }
 
@@ -90,14 +91,13 @@ export default function Friends() {
       <div className="glass panel">
         <h2>Your close friends</h2>
         <p className="muted">
-          Add people you trust. HealAura's well-being agent quietly watches your
-          reflections — and <strong>only</strong> if it senses you're going through a
-          sustained rough patch will it gently let these friends know you could use
-          support. It never shares what you wrote.
+          Add people you trust. If HealAura senses a sustained rough patch, it <strong>asks you
+          first</strong> whether to let them know you could use support. If you don't answer, nobody
+          is told. It never shares what you wrote.
         </p>
         <div className="agent-note">
           <ShieldCheck size={18} aria-hidden="true" />
-          <span>Automatic · opt-in · privacy-first — you're always in control of this list.</span>
+          <span>The one exception: if you mention self-harm or suicide, they are emailed straight away.</span>
         </div>
         <form onSubmit={handleAdd} className="stack">
           <label className="field">
@@ -150,10 +150,10 @@ export default function Friends() {
           <p className="notice">Email isn't set up on the server yet, so no check-ins can be sent.</p>
         )}
         <p className="muted small">
-          HealAura emails your friends (and you, with helplines) when it senses a sustained rough
-          patch, waiting {status?.cooldown_hours ?? 12} hours before sending another of those.
+          When it senses a sustained rough patch, HealAura emails you helplines and asks in the chat
+          whether to tell your friends, at most every {status?.cooldown_hours ?? 12} hours.
           {cooling && <> Next one possible after {when(cooling)}.</>} If you ever mention self-harm or
-          suicide, it emails them straight away, every time (at most once an hour).
+          suicide, it emails them and you straight away (at most once an hour).
         </p>
         <div className="test-row">
           <button
